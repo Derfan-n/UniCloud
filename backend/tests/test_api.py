@@ -1,0 +1,470 @@
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+from pathlib import Path
+from threading import Barrier
+from uuid import uuid4
+from zipfile import ZipFile
+
+import psycopg
+import pytest
+
+
+PDF = b"%PDF-1.7\ncourse notes\n%%EOF\n"
+PASSWORD = "correct horse battery staple"
+
+
+def register(client):
+    email = f"{uuid4()}@example.test"
+    result = client.post(
+        "/api/auth/register", json={"email": email, "password": PASSWORD}
+    )
+    assert result.status_code == 201, result.text
+    return email, "/api/workspaces/" + result.json()["workspace_id"]
+
+
+def subject(client, base, name="Сигналы и системы"):
+    response = client.post(base + "/subjects", json={"name": name})
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def share(owner, base):
+    response = owner.post(base + "/share-link")
+    assert response.status_code == 200
+    assert response.json()["url"].startswith("http://testserver/share/")
+    return "/api/share/" + response.json()["url"].rsplit("/", 1)[-1] + "/accept"
+
+
+def create(
+    client,
+    base,
+    subject_id,
+    *,
+    content=PDF,
+    filename="lecture.pdf",
+    note=None,
+    title="Лекция",
+):
+    data = {
+        "title": title,
+        "subject_id": subject_id,
+        "tag_id": "lecture",
+        "author": "Лычков",
+    }
+    files = (
+        {"file": (filename, content)} if note is None else {"note_text": (None, note)}
+    )
+    result = client.post(base + "/materials", data=data, files=files)
+    assert result.status_code == 201, result.text
+    return result.json()
+
+
+def import_body(source, subject_id, *items):
+    return {
+        "source_workspace_id": source.rsplit("/", 1)[-1],
+        "subject_id": subject_id,
+        "items": list(items),
+    }
+
+
+def test_session_and_origin(scenario):
+    owner = scenario.owner
+    email, base = register(owner)
+    assert owner.get("/api/me").json()["workspace_id"] == base.rsplit("/", 1)[-1]
+    assert owner.get(base).json()["can_edit"] is True
+    assert (
+        owner.post(
+            "/api/auth/register", json={"email": email.upper(), "password": PASSWORD}
+        ).status_code
+        == 409
+    )
+    cross_site = owner.post(
+        base + "/subjects",
+        json={"name": "Чужой запрос"},
+        headers={"Origin": "https://elsewhere.test"},
+    )
+    assert cross_site.status_code == 403
+    assert cross_site.json()["error"]["code"] == "invalid_origin"
+
+    stale = scenario.browser(cookies=dict(owner.cookies))
+    assert owner.post("/api/auth/logout").status_code == 204
+    assert stale.get("/api/me").status_code == 401
+    assert owner.get(base).status_code == 404
+    assert (
+        owner.post(
+            "/api/auth/login", json={"email": email, "password": "wrong"}
+        ).status_code
+        == 401
+    )
+    assert (
+        owner.post(
+            "/api/auth/login", json={"email": email.upper(), "password": PASSWORD}
+        ).status_code
+        == 200
+    )
+    assert owner.get(base).status_code == 200
+
+
+def test_two_accounts_guest_and_revocation(scenario):
+    owner = scenario.owner
+    friend, guest = scenario.browser(), scenario.browser()
+    _, source = register(owner)
+    _, destination = register(friend)
+    source_subject = subject(owner, source)
+    destination_subject = subject(friend, destination)
+    lecture = create(owner, source, source_subject)
+    file_url = lecture["open_url"]
+    material_url = file_url.removesuffix("/file")
+    assert owner.get(file_url).content == PDF
+    for browser in (friend, guest):
+        assert browser.get(source).status_code == 404
+        assert browser.get(material_url).status_code == 404
+        assert browser.get(file_url).status_code == 404
+        assert (
+            browser.get(source + "/search", params={"q": "Лычков"}).status_code == 404
+        )
+    assert scenario.search.queries == []
+    assert (
+        friend.get(destination + f"/materials/{lecture['id']}/file").status_code == 404
+    )
+    assert owner.get(destination).status_code == 404
+
+    accept_url = share(owner, source)
+    assert share(owner, source) == accept_url
+    assert guest.post(accept_url).json()["workspace_id"] == source.rsplit("/", 1)[-1]
+    assert friend.post(accept_url).status_code == 200
+    assert guest.get("/api/me").status_code == 401
+    for browser in (guest, friend):
+        assert browser.get(source).json()["can_edit"] is False
+        assert browser.get(file_url).content == PDF
+        assert browser.get(source + "/subjects").json()[0]["id"] == source_subject
+        assert browser.get(source + "/tags").status_code == 200
+        assert (
+            browser.post(source + "/subjects", json={"name": "Запрещено"}).status_code
+            == 403
+        )
+        assert browser.post(source + "/share-link").status_code == 403
+        assert browser.delete(source + "/share-link").status_code == 403
+        assert (
+            browser.patch(material_url, json={"title": "Запрещено"}).status_code == 403
+        )
+        assert (
+            browser.post(
+                source + "/materials",
+                data={
+                    "title": "Запрещено",
+                    "subject_id": source_subject,
+                    "tag_id": "lecture",
+                    "note_text": "Текст",
+                },
+            ).status_code
+            == 403
+        )
+
+    second = create(owner, source, source_subject, note="Новое")
+    assert guest.get(second["open_url"]).json()["note_text"] == "Новое"
+    assert guest.get(destination).status_code == 404
+    body = import_body(source, destination_subject, {"material_id": lecture["id"]})
+    assert guest.post(destination + "/imports", json=body).status_code == 401
+    assert friend.post(source + "/imports", json=body).status_code == 403
+
+    assert owner.delete(source + "/share-link").status_code == 204
+    assert guest.post(accept_url).status_code == 404
+    for browser in (guest, friend):
+        assert browser.get(file_url).status_code == 404
+        assert (
+            browser.get(source + "/search", params={"q": "Лычков"}).status_code == 404
+        )
+    assert friend.post(destination + "/imports", json=body).status_code == 404
+    assert owner.get(file_url).content == PDF
+    replacement = share(owner, source)
+    assert replacement != accept_url
+    assert guest.get(file_url).status_code == 404
+    assert guest.post(replacement).status_code == 200
+    assert guest.get(file_url).status_code == 200
+
+
+def test_search_checks_workspace_and_preserves_order(scenario):
+    owner = scenario.owner
+    friend, guest = scenario.browser(), scenario.browser()
+    _, source = register(owner)
+    _, destination = register(friend)
+    source_subject = subject(owner, source)
+    lecture = create(owner, source, source_subject)
+    note = create(owner, source, source_subject, note="Сигналы")
+    foreign = create(friend, destination, subject(friend, destination), note="Сигналы")
+    assert guest.post(share(owner, source)).status_code == 200
+    scenario.search.matches = [
+        {"material_id": lecture["id"], "page": 12, "snippet": "Преобразование Фурье"},
+        {"material_id": foreign["id"], "page": 1},
+        {"material_id": note["id"], "page": 1},
+        {"material_id": str(uuid4())},
+    ]
+
+    assert guest.get(source + "/search", params={"q": "   "}).json() == {"items": []}
+    response = guest.get(source + "/search", params={"q": "  Фурье  "})
+    assert response.status_code == 200
+    assert scenario.search.queries == [
+        {"workspace_id": source.rsplit("/", 1)[-1], "query": "Фурье"}
+    ]
+    assert response.json() == {
+        "items": [
+            {
+                "material_id": lecture["id"],
+                "title": "Лекция",
+                "subject": "Сигналы и системы",
+                "file_type": "pdf",
+                "page": 12,
+                "snippet": "Преобразование Фурье",
+                "open_url": lecture["open_url"],
+            },
+            {
+                "material_id": note["id"],
+                "title": "Лекция",
+                "subject": "Сигналы и системы",
+                "file_type": "note",
+                "page": None,
+                "snippet": None,
+                "open_url": note["open_url"],
+            },
+        ]
+    }
+    scenario.search.matches = []
+    assert guest.get(source + "/search", params={"q": "нет"}).json() == {"items": []}
+    scenario.search.matches = [{"material_id": "invalid"}]
+    assert guest.get(source + "/search", params={"q": "fail"}).status_code == 502
+    scenario.search.search_status = 500
+    assert guest.get(source + "/search", params={"q": "fail"}).status_code == 503
+
+
+def test_import_dedupe_rename_and_independent_file(scenario):
+    owner = scenario.owner
+    friend = scenario.browser()
+    _, source = register(owner)
+    source_subject = subject(owner, source)
+    lecture = create(owner, source, source_subject)
+    assert friend.post(share(owner, source)).status_code == 200
+    _, destination = register(friend)
+    destination_subject = subject(friend, destination)
+    body = import_body(
+        source,
+        destination_subject,
+        {"material_id": lecture["id"], "title": "Моя копия"},
+    )
+    response = friend.post(destination + "/imports", json=body)
+    assert response.status_code == 200, response.text
+    (copied,) = response.json()["items"]
+    assert copied["status"] == "imported"
+    copy_id = copied["material_id"]
+    assert copy_id != lecture["id"]
+    copy_url = f"{destination}/materials/{copy_id}"
+    assert friend.get(copy_url).json()["title"] == "Моя копия"
+
+    (repeated,) = friend.post(destination + "/imports", json=body).json()["items"]
+    assert repeated == {**copied, "status": "already_exists"}
+    assert len(friend.get(destination + "/materials").json()) == 1
+    assert len(scenario.search.indexes) == 2
+
+    response = friend.patch(copy_url, json={"title": "Фурье для экзамена"})
+    assert response.json()["title"] == "Фурье для экзамена"
+    assert response.json()["status"] == "pending"
+    assert scenario.search.indexes[-2:] == [
+        {"workspace_id": destination.rsplit("/", 1)[-1], "material_id": copy_id},
+        {"workspace_id": destination.rsplit("/", 1)[-1], "material_id": copy_id},
+    ]
+    assert (
+        owner.get(lecture["open_url"].removesuffix("/file")).json()["title"] == "Лекция"
+    )
+    scenario.search.matches = [{"material_id": copy_id}, {"material_id": lecture["id"]}]
+    found = friend.get(
+        destination + "/search", params={"q": "Фурье для экзамена"}
+    ).json()["items"]
+    assert [match["title"] for match in found] == ["Фурье для экзамена"]
+
+    assert owner.delete(source + "/share-link").status_code == 204
+    assert friend.post(destination + "/imports", json=body).status_code == 404
+    with psycopg.connect(scenario.settings.documents_database_url) as conn:
+        (key,) = conn.execute(
+            "DELETE FROM materials WHERE id = %s RETURNING storage_key",
+            (lecture["id"],),
+        ).fetchone()
+    (scenario.settings.storage_root / key).unlink()
+    assert friend.get(copy_url + "/file").content == PDF
+
+
+def test_import_hash_matches_existing_across_subjects(scenario):
+    owner, friend = scenario.owner, scenario.browser()
+    _, source = register(owner)
+    _, destination = register(friend)
+    source_subject = subject(owner, source)
+    existing_subject = subject(friend, destination)
+    import_subject = subject(friend, destination, "Другой предмет")
+    original = create(owner, source, source_subject)
+    same_name = create(owner, source, source_subject, content=PDF + b"different")
+    note = create(owner, source, source_subject, note="  Теорема\r\nПример\r")
+    existing = create(friend, destination, existing_subject, title="Другой заголовок")
+    existing_note = create(
+        friend, destination, existing_subject, note="Теорема\nПример"
+    )
+    assert friend.post(share(owner, source)).status_code == 200
+    body = import_body(
+        source,
+        import_subject,
+        *({"material_id": m["id"]} for m in (original, note, same_name)),
+    )
+    results = friend.post(destination + "/imports", json=body).json()["items"]
+    assert [item["status"] for item in results] == [
+        "already_exists",
+        "already_exists",
+        "imported",
+    ]
+    assert [item["material_id"] for item in results[:2]] == [
+        existing["id"],
+        existing_note["id"],
+    ]
+    selected = friend.get(
+        destination + "/materials", params={"subject_id": import_subject}
+    ).json()
+    assert [row["id"] for row in selected] == [results[2]["material_id"]]
+    assert selected[0]["title"] == "Лекция"
+
+
+def test_concurrent_imports_save_one_copy(scenario):
+    owner, friend = scenario.owner, scenario.browser()
+    _, source = register(owner)
+    _, destination = register(friend)
+    lecture = create(owner, source, subject(owner, source))
+    assert friend.post(share(owner, source)).status_code == 200
+    body = import_body(
+        source, subject(friend, destination), {"material_id": lecture["id"]}
+    )
+    barrier = Barrier(2)
+
+    def send():
+        client = scenario.browser(cookies=dict(friend.cookies))
+        barrier.wait(timeout=5)
+        response = client.post(destination + "/imports", json=body)
+        assert response.status_code == 200, response.text
+        return response.json()["items"][0]
+
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        first = threads.submit(send)
+        second = threads.submit(send)
+        items = [first.result(), second.result()]
+    assert {item["status"] for item in items} == {"imported", "already_exists"}
+    assert len({item["material_id"] for item in items}) == 1
+    assert len(scenario.search.indexes) == 2
+    assert len(friend.get(destination + "/materials").json()) == 1
+
+
+def test_import_rolls_back_if_batch_contains_foreign_material(scenario):
+    owner, friend = scenario.owner, scenario.browser()
+    _, source = register(owner)
+    _, destination = register(friend)
+    source_subject = subject(owner, source)
+    destination_subject = subject(friend, destination)
+    available = create(owner, source, source_subject)
+    hidden = create(friend, destination, destination_subject, note="Личное")
+    assert friend.post(share(owner, source)).status_code == 200
+    bad_target = import_body(source, source_subject, {"material_id": available["id"]})
+    assert friend.post(destination + "/imports", json=bad_target).status_code == 404
+    body = import_body(
+        source,
+        destination_subject,
+        {"material_id": available["id"]},
+        {"material_id": hidden["id"]},
+    )
+    assert friend.post(destination + "/imports", json=body).status_code == 404
+    assert friend.get(destination + "/materials").json() == [hidden]
+    disk_files = list(scenario.settings.storage_root.rglob("*.pdf"))
+    assert [path.stem for path in disk_files] == [available["id"]]
+
+
+def docx_bytes():
+    buf = BytesIO()
+    with ZipFile(buf, "w") as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
+        archive.writestr("word/document.xml", "<document/>")
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("filename", "content", "media_type", "disposition"),
+    [
+        ("lecture.pdf", PDF, "application/pdf", "inline"),
+        ("page.jpeg", b"\xff\xd8\xffjpg", "image/jpeg", "inline"),
+        ("page.png", b"\x89PNG\r\n\x1a\nimage", "image/png", "inline"),
+        (
+            "report.docx",
+            docx_bytes(),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "attachment",
+        ),
+    ],
+    ids=["pdf", "jpg", "png", "docx"],
+)
+def test_file_formats_and_ranges(scenario, filename, content, media_type, disposition):
+    owner = scenario.owner
+    _, base = register(owner)
+    material = create(
+        owner, base, subject(owner, base), content=content, filename=filename
+    )
+    assert material["file_type"] == Path(filename).suffix[1:].replace("jpeg", "jpg")
+    result = owner.get(material["open_url"])
+    assert result.content == content
+    assert result.headers["content-type"] == media_type
+    assert result.headers["content-disposition"].startswith(disposition)
+    assert result.headers["cache-control"] == "private, no-store"
+    part = owner.get(material["open_url"], headers={"Range": "bytes=0-3"})
+    assert part.status_code == 206
+    assert part.content == content[:4]
+
+
+def test_upload_validation_and_failed_search_enqueue(scenario):
+    owner = scenario.owner
+    _, base = register(owner)
+    subject_id = subject(owner, base)
+    path = base + "/materials"
+    data = {"title": "Материал", "subject_id": subject_id, "tag_id": "lecture"}
+    assert owner.post(path, data=data).status_code == 422
+    assert owner.post(path, data={**data, "note_text": " \t "}).status_code == 422
+    assert (
+        owner.post(
+            path, data={**data, "note_text": "Текст"}, files={"file": ("file.pdf", PDF)}
+        ).status_code
+        == 422
+    )
+    assert (
+        owner.post(
+            path, data={**data, "note_text": ""}, files={"file": ("file.pdf", PDF)}
+        ).status_code
+        == 422
+    )
+    assert (
+        owner.post(
+            path, data=data, files={"file": ("file.pdf", b"invalid")}
+        ).status_code
+        == 415
+    )
+    oversized = PDF + b"x" * scenario.settings.max_upload_bytes
+    assert (
+        owner.post(path, data=data, files={"file": ("file.pdf", oversized)}).status_code
+        == 413
+    )
+    assert (
+        owner.post(
+            path, data={**data, "tag_id": "unknown", "note_text": "Текст"}
+        ).status_code
+        == 422
+    )
+    assert list(scenario.settings.storage_root.rglob("*.pdf")) == []
+
+    scenario.search.index_status = 500
+    note = create(owner, base, subject_id, note="Текст")
+    assert note["status"] == "pending"
+    assert owner.get(note["open_url"]).json()["status"] == "failed"
+    assert owner.get(note["open_url"] + "/file").status_code == 404
+
+    scenario.search.index_status = 202
+    assert owner.patch(note["open_url"], json={"title": "Новое имя"}).status_code == 200
+    assert owner.get(note["open_url"]).json()["status"] == "pending"

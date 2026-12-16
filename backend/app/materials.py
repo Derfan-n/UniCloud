@@ -1,0 +1,433 @@
+from typing import Annotated, Literal
+from uuid import UUID, uuid4
+
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    Query,
+    Request,
+    UploadFile,
+)
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field, StringConstraints
+
+from .access import (
+    Services,
+    account_workspace,
+    owner_access,
+    shared_workspace,
+    workspace_access,
+)
+from .errors import error, not_found
+from .files import MIME_TYPES, download_name, file_writes, note_hash
+from .search import find_matches, request_indexing
+
+
+router = APIRouter(prefix="/api/workspaces/{workspace_id}")
+Name = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+]
+Author = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
+Note = Annotated[str, StringConstraints(max_length=1_000_000)]
+TagID = Annotated[str, StringConstraints(min_length=1, max_length=32)]
+FileType = Literal["pdf", "jpg", "png", "docx", "note"]
+Readers = [Depends(workspace_access)]
+Owners = [Depends(owner_access)]
+
+
+class SubjectBody(BaseModel):
+    name: Name
+
+
+class RenameBody(BaseModel):
+    title: Name
+
+
+class ImportItem(BaseModel):
+    material_id: UUID
+    title: Name | None = None
+
+
+class ImportBody(BaseModel):
+    source_workspace_id: UUID
+    subject_id: UUID
+    items: Annotated[list[ImportItem], Field(min_length=1, max_length=100)]
+
+
+class MaterialCard(BaseModel):
+    id: UUID
+    title: str
+    subject_id: UUID
+    tag_id: str
+    author: str | None
+    note_text: str | None
+    file_type: FileType
+    status: Literal["pending", "ready", "failed"]
+    open_url: str
+
+
+def open_url(row: dict) -> str:
+    path = f"/api/workspaces/{row['workspace_id']}/materials/{row['id']}"
+    return path if row["file_type"] == "note" else f"{path}/file"
+
+
+def card(row: dict) -> MaterialCard:
+    return MaterialCard(**row, open_url=open_url(row))
+
+
+def get_material(conn, workspace_id: UUID, material_id: UUID):
+    row = conn.execute(
+        "SELECT * FROM materials WHERE workspace_id = %s AND id = %s",
+        (workspace_id, material_id),
+    ).fetchone()
+    if row is None:
+        raise not_found()
+    return row
+
+
+def verify_subject(conn, workspace_id: UUID, subject_id: UUID) -> None:
+    subject = conn.execute(
+        "SELECT 1 FROM subjects WHERE workspace_id = %s AND id = %s",
+        (workspace_id, subject_id),
+    ).fetchone()
+    if subject is None:
+        raise not_found()
+
+
+def serialize_creates(conn, workspace_id: UUID) -> None:
+    # Uploads must participate because an import also compares against locally uploaded files.
+    conn.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (str(workspace_id),)
+    )
+
+
+async def note_field_present(request: Request) -> bool:
+    return "note_text" in await request.form()
+
+
+def insert_material(
+    conn,
+    *,
+    material_id,
+    workspace_id,
+    subject_id,
+    tag_id,
+    title,
+    author,
+    file_type,
+    storage_key,
+    note_text,
+    content_hash,
+    source_material_id=None,
+):
+    return conn.execute(
+        """
+        INSERT INTO materials (
+            id, workspace_id, subject_id, tag_id, title, author, file_type, storage_key,
+            note_text, content_hash, source_material_id
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING *
+        """,
+        (
+            material_id,
+            workspace_id,
+            subject_id,
+            tag_id,
+            title,
+            author,
+            file_type,
+            storage_key,
+            note_text,
+            content_hash,
+            source_material_id,
+        ),
+    ).fetchone()
+
+
+@router.get("/subjects", dependencies=Readers)
+def list_subjects(workspace_id: UUID, state: Services):
+    with state.documents.connection() as conn:
+        return conn.execute(
+            "SELECT id, name FROM subjects WHERE workspace_id = %s ORDER BY name, id",
+            (workspace_id,),
+        ).fetchall()
+
+
+@router.post("/subjects", status_code=201, dependencies=Owners)
+def create_subject(workspace_id: UUID, body: SubjectBody, state: Services):
+    with state.documents.connection() as conn:
+        return conn.execute(
+            "INSERT INTO subjects (id, workspace_id, name) VALUES (%s, %s, %s) RETURNING id, name",
+            (uuid4(), workspace_id, body.name),
+        ).fetchone()
+
+
+@router.get("/tags", dependencies=Readers)
+def list_tags(state: Services):
+    with state.documents.connection() as conn:
+        return conn.execute("SELECT id, name FROM tags ORDER BY id").fetchall()
+
+
+@router.get("/materials", dependencies=Readers)
+def list_materials(workspace_id: UUID, state: Services, subject_id: UUID | None = None):
+    query = "SELECT * FROM materials WHERE workspace_id = %s"
+    args = [workspace_id]
+    if subject_id is not None:
+        query += " AND subject_id = %s"
+        args.append(subject_id)
+    query += " ORDER BY created_at DESC, id"
+    with state.documents.connection() as conn:
+        return [card(row) for row in conn.execute(query, args)]
+
+
+@router.post("/materials", status_code=201, dependencies=Owners)
+def create_material(
+    workspace_id: UUID,
+    state: Services,
+    background: BackgroundTasks,
+    has_note: Annotated[bool, Depends(note_field_present)],
+    title: Annotated[Name, Form()],
+    subject_id: Annotated[UUID, Form()],
+    tag_id: Annotated[TagID, Form()],
+    author: Annotated[Author | None, Form()] = None,
+    file: Annotated[UploadFile | None, File()] = None,
+    note_text: Annotated[Note | None, Form()] = None,
+) -> MaterialCard:
+    if (file is not None) == has_note:
+        raise error(422, "material_content_required", "Укажите файл или текст заметки")
+    if has_note and (note_text is None or not note_text.strip()):
+        raise error(422, "empty_note", "Введите текст заметки")
+
+    material_id = uuid4()
+    with (
+        state.documents.connection() as conn,
+        conn.transaction(),
+        file_writes(state.settings.storage_root) as writes,
+    ):
+        verify_subject(conn, workspace_id, subject_id)
+        if (
+            conn.execute("SELECT 1 FROM tags WHERE id = %s", (tag_id,)).fetchone()
+            is None
+        ):
+            raise error(422, "invalid_tag", "Выберите тег из списка")
+
+        if file is not None:
+            file_type, key, digest = writes.upload(
+                workspace_id, material_id, file.file, state.settings.max_upload_bytes
+            )
+        else:
+            file_type, key, digest = "note", None, note_hash(note_text)
+
+        serialize_creates(conn, workspace_id)
+        row = insert_material(
+            conn,
+            material_id=material_id,
+            workspace_id=workspace_id,
+            subject_id=subject_id,
+            tag_id=tag_id,
+            title=title,
+            author=author or None,
+            file_type=file_type,
+            storage_key=key,
+            note_text=note_text,
+            content_hash=digest,
+        )
+    background.add_task(request_indexing, state, [row])
+    return card(row)
+
+
+@router.get("/materials/{material_id}", dependencies=Readers)
+def material_details(
+    workspace_id: UUID, material_id: UUID, state: Services
+) -> MaterialCard:
+    with state.documents.connection() as conn:
+        return card(get_material(conn, workspace_id, material_id))
+
+
+@router.patch("/materials/{material_id}", dependencies=Owners)
+def rename_material(
+    workspace_id: UUID,
+    material_id: UUID,
+    body: RenameBody,
+    state: Services,
+    background: BackgroundTasks,
+) -> MaterialCard:
+    with state.documents.connection() as conn:
+        row = conn.execute(
+            """
+            UPDATE materials SET title = %s, status = 'pending', index_revision = index_revision + 1
+            WHERE workspace_id = %s AND id = %s RETURNING *
+            """,
+            (body.title, workspace_id, material_id),
+        ).fetchone()
+        if row is None:
+            raise not_found()
+    background.add_task(request_indexing, state, [row])
+    return card(row)
+
+
+@router.get(
+    "/materials/{material_id}/file", dependencies=Readers, response_class=FileResponse
+)
+def read_file(workspace_id: UUID, material_id: UUID, state: Services):
+    with state.documents.connection() as conn:
+        row = get_material(conn, workspace_id, material_id)
+    if row["storage_key"] is None:
+        raise not_found()
+    path = state.settings.storage_root / row["storage_key"]
+    if not path.is_file():
+        raise not_found()
+    file_type = row["file_type"]
+    return FileResponse(
+        path,
+        media_type=MIME_TYPES[file_type],
+        filename=download_name(row["title"], file_type),
+        content_disposition_type="attachment" if file_type == "docx" else "inline",
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
+
+
+@router.get("/search", dependencies=Readers)
+def search_workspace(
+    workspace_id: UUID,
+    state: Services,
+    q: Annotated[str, Query(max_length=1000)] = "",
+):
+    query = q.strip()
+    if not query:
+        return {"items": []}
+    matches = find_matches(state, workspace_id, query)
+    if not matches:
+        return {"items": []}
+    with state.documents.connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT m.id, m.workspace_id, m.title, m.file_type, s.name AS subject
+            FROM materials AS m JOIN subjects AS s
+              ON s.workspace_id = m.workspace_id AND s.id = m.subject_id
+            WHERE m.workspace_id = %s AND m.id = ANY(%s)
+            """,
+            (workspace_id, [match.material_id for match in matches]),
+        ).fetchall()
+    materials = {row["id"]: row for row in rows}
+    items = []
+    for match in matches:
+        row = materials.get(match.material_id)
+        if row is not None:
+            items.append(
+                {
+                    "material_id": row["id"],
+                    "title": row["title"],
+                    "subject": row["subject"],
+                    "file_type": row["file_type"],
+                    "page": match.page if row["file_type"] == "pdf" else None,
+                    "snippet": match.snippet,
+                    "open_url": open_url(row),
+                }
+            )
+    return {"items": items}
+
+
+def find_duplicate(conn, workspace_id: UUID, source: dict):
+    return conn.execute(
+        """
+        SELECT id FROM materials
+        WHERE workspace_id = %s AND (
+            source_material_id = %s OR (content_hash = %s AND (file_type = 'note') = %s)
+        )
+        ORDER BY (source_material_id IS DISTINCT FROM %s), created_at, id
+        LIMIT 1
+        """,
+        (
+            workspace_id,
+            source["id"],
+            source["content_hash"],
+            source["file_type"] == "note",
+            source["id"],
+        ),
+    ).fetchone()
+
+
+@router.post("/imports")
+def import_materials(
+    workspace_id: UUID,
+    body: ImportBody,
+    request: Request,
+    state: Services,
+    background: BackgroundTasks,
+):
+    imported = []
+    results = []
+    with state.users.connection() as users:
+        own = account_workspace(users, request)
+        if own is None:
+            if shared_workspace(users, request, workspace_id):
+                raise error(403, "read_only", "Ссылка даёт доступ только для чтения")
+            raise error(401, "authentication_required", "Войдите в аккаунт для импорта")
+        if own["id"] != workspace_id:
+            if shared_workspace(users, request, workspace_id):
+                raise error(403, "read_only", "Ссылка даёт доступ только для чтения")
+            raise not_found()
+        # This lock keeps revocation ordered with the commit of the independent copies.
+        if not shared_workspace(users, request, body.source_workspace_id, lock=True):
+            raise not_found()
+
+        with (
+            state.documents.connection() as docs,
+            docs.transaction(),
+            file_writes(state.settings.storage_root) as writes,
+        ):
+            verify_subject(docs, workspace_id, body.subject_id)
+            serialize_creates(docs, workspace_id)
+            for item in body.items:
+                source = get_material(docs, body.source_workspace_id, item.material_id)
+                duplicate = find_duplicate(docs, workspace_id, source)
+                if duplicate:
+                    results.append(
+                        {
+                            "source_material_id": source["id"],
+                            "material_id": duplicate["id"],
+                            "status": "already_exists",
+                        }
+                    )
+                    continue
+
+                material_id, key = uuid4(), None
+                if source["storage_key"] is not None:
+                    try:
+                        key = writes.copy(
+                            workspace_id,
+                            material_id,
+                            source["storage_key"],
+                            source["file_type"],
+                        )
+                    except FileNotFoundError as exc:
+                        raise not_found() from exc
+                row = insert_material(
+                    docs,
+                    material_id=material_id,
+                    workspace_id=workspace_id,
+                    subject_id=body.subject_id,
+                    tag_id=source["tag_id"],
+                    title=item.title or source["title"],
+                    author=source["author"],
+                    file_type=source["file_type"],
+                    storage_key=key,
+                    note_text=source["note_text"],
+                    content_hash=source["content_hash"],
+                    source_material_id=source["id"],
+                )
+                imported.append(row)
+                results.append(
+                    {
+                        "source_material_id": source["id"],
+                        "material_id": material_id,
+                        "status": "imported",
+                    }
+                )
+    if imported:
+        background.add_task(request_indexing, state, imported)
+    return {"items": results}
