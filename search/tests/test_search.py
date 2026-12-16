@@ -1,0 +1,334 @@
+import os
+from io import BytesIO
+from threading import Event
+from time import monotonic, sleep
+from uuid import uuid4
+
+import psycopg
+import pymupdf
+import pytest
+from docx import Document
+from PIL import Image, ImageDraw, ImageFont
+
+from search.app import indexing
+
+
+FONT = os.environ.get(
+    "TEST_FONT_PATH", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+)
+
+
+def register(client):
+    response = client.post(
+        "/api/auth/register",
+        json={
+            "email": f"{uuid4()}@example.test",
+            "password": "search test password",
+        },
+    )
+    assert response.status_code == 201, response.text
+    base = "/api/workspaces/" + response.json()["workspace_id"]
+    subject = client.post(base + "/subjects", json={"name": "Теория сигналов"})
+    assert subject.status_code == 201, subject.text
+    return base, subject.json()["id"]
+
+
+def workspace_id(base):
+    return base.rsplit("/", 1)[-1]
+
+
+def create(client, base, subject_id, *, file=None, note=None, title="Учебный материал"):
+    response = client.post(
+        base + "/materials",
+        data={
+            "subject_id": subject_id,
+            "title": title,
+            "tag_id": "lecture",
+            "author": "Лычков",
+        },
+        files={"file": file} if file else {"note_text": (None, note)},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def card_status(client, base, material_id, target="ready"):
+    deadline = monotonic() + 10
+    while monotonic() < deadline:
+        response = client.get(f"{base}/materials/{material_id}")
+        assert response.status_code == 200, response.text
+        card = response.json()
+        if card["status"] == target:
+            return card
+        assert card["status"] != "failed", card
+        sleep(0.05)
+    pytest.fail(f"Material {material_id} did not reach {target!r}: {card}")
+
+
+def public_search(client, base, query):
+    result = client.get(base + "/search", params={"q": query})
+    assert result.status_code == 200, result.text
+    return result.json()["items"]
+
+
+def internal_search(services, base, query):
+    result = services.internal.post(
+        "/internal/search",
+        json={
+            "workspace_id": workspace_id(base),
+            "query": query,
+        },
+    )
+    assert result.status_code == 200, result.text
+    return result.json()["items"]
+
+
+def index(services, base, material_id):
+    return services.internal.post(
+        "/internal/index",
+        json={
+            "workspace_id": workspace_id(base),
+            "material_id": material_id,
+        },
+    )
+
+
+def pdf(*pages):
+    with pymupdf.open() as document:
+        for content in pages:
+            page = document.new_page()
+            if isinstance(content, bytes):
+                page.insert_image(page.rect, stream=content)
+            else:
+                page.insert_text(
+                    (60, 90), content, fontname="deja", fontfile=FONT, fontsize=14
+                )
+        return document.tobytes()
+
+
+def raster(text, kind="PNG"):
+    image = Image.new("RGB", (1300, 340), "white")
+    ImageDraw.Draw(image).text(
+        (40, 100), text, fill="black", font=ImageFont.truetype(FONT, 58)
+    )
+    output = BytesIO()
+    image.save(output, format=kind)
+    return output.getvalue()
+
+
+def test_pdf_page_and_metadata_only(services):
+    owner = services.owner
+    base, subject = register(owner)
+    material = create(
+        owner,
+        base,
+        subject,
+        title="Архив преобразований Фурье",
+        file=(
+            "lecture.pdf",
+            pdf(
+                "Введение. История курса",
+                "Преобразование Фурье переводит сигнал в спектр",
+            ),
+        ),
+    )
+    card_status(owner, base, material)
+    (hit,) = public_search(owner, base, "преобразование Фурье")
+    assert hit["material_id"] == material and hit["page"] == 2
+    assert "сигнал в спектр" in hit["snippet"]
+    assert owner.get(hit["open_url"]).content.startswith(b"%PDF")
+    for query in ("лекции Лычкова", "теория сигналов", "Архив"):
+        (metadata,) = public_search(owner, base, query)
+        assert metadata["material_id"] == material and metadata["page"] is None
+        assert metadata["snippet"] is None
+
+
+@pytest.mark.parametrize("kind", ["docx", "jpg", "png", "scan", "note"])
+def test_content_formats(services, kind):
+    owner = services.owner
+    base, subject = register(owner)
+    marker = "Голографическая интерферометрия"
+    if kind == "docx":
+        doc = Document()
+        table = doc.add_table(rows=1, cols=1)
+        nested = table.cell(0, 0).add_table(rows=1, cols=1)
+        nested.cell(0, 0).text = marker
+        output = BytesIO()
+        doc.save(output)
+        material = create(owner, base, subject, file=("course.docx", output.getvalue()))
+    elif kind == "note":
+        text = "Материалы курса и практические упражнения. " * 500 + marker
+        material = create(owner, base, subject, note=text)
+    elif kind == "scan":
+        material = create(
+            owner, base, subject, file=("scan.pdf", pdf("Введение", raster(marker)))
+        )
+    else:
+        material = create(
+            owner,
+            base,
+            subject,
+            file=(
+                f"photo.{kind}",
+                raster(marker, "PNG" if kind == "png" else "JPEG"),
+            ),
+        )
+    card_status(owner, base, material)
+    (hit,) = internal_search(services, base, marker)
+    assert hit["material_id"] == material
+    assert hit["page"] == (2 if kind == "scan" else None)
+    assert marker.lower() in hit["snippet"].lower()
+
+
+def test_ocr_unavailable_still_indexes_metadata(services, monkeypatch):
+    def missing_ocr(*args, **kwargs):
+        raise FileNotFoundError("tesseract")
+
+    monkeypatch.setattr("search.app.extract.subprocess.run", missing_ocr)
+    owner = services.owner
+    base, subject = register(owner)
+    material = create(
+        owner,
+        base,
+        subject,
+        title="Редкая фотокарточка",
+        file=("blank.png", raster("")),
+    )
+    card_status(owner, base, material)
+    (hit,) = internal_search(services, base, "редкая фотокарточка")
+    assert hit == {"material_id": material, "page": None, "snippet": None}
+
+
+def test_reindex_replaces_fragments_and_can_retry_failure(services):
+    owner = services.owner
+    base, subject = register(owner)
+    material = create(
+        owner,
+        base,
+        subject,
+        file=("old.pdf", pdf("Электрофорез", "Звёздный параллакс")),
+    )
+    card_status(owner, base, material)
+    assert internal_search(services, base, "Звездный параллакс")[0]["page"] == 2
+    original = services.settings.storage_root / workspace_id(base) / f"{material}.pdf"
+    original.write_bytes(b"%PDF-1.7\ninvalid")
+    assert index(services, base, material).status_code == 202
+    card_status(owner, base, material, target="failed")
+    assert internal_search(services, base, "Звездный параллакс") == []
+
+    original.write_bytes(pdf("Обратная кинематика"))
+    assert index(services, base, material).status_code == 202
+    card_status(owner, base, material)
+    assert internal_search(services, base, "Звездный параллакс") == []
+    assert internal_search(services, base, "Обратная кинематика")[0]["page"] == 1
+    with psycopg.connect(services.settings.documents_database_url) as conn:
+        rows = conn.execute(
+            "SELECT ordinal, page FROM search_index.fragments WHERE material_id = %s ORDER BY ordinal",
+            (material,),
+        ).fetchall()
+    assert rows == [(0, None), (1, 1)]
+
+
+def test_import_rename_and_workspace_isolation(services, monkeypatch):
+    owner, friend = services.owner, services.friend
+    source, source_subject = register(owner)
+    destination, destination_subject = register(friend)
+    lecture = create(
+        owner,
+        source,
+        source_subject,
+        title="Первичный конспект",
+        file=(
+            "original.pdf",
+            pdf("Магнитогидродинамика описывает движение проводящей жидкости"),
+        ),
+    )
+    card_status(owner, source, lecture)
+    share = owner.post(source + "/share-link").json()["url"].rsplit("/", 1)[-1]
+    assert friend.post(f"/api/share/{share}/accept").status_code == 200
+    imported = friend.post(
+        destination + "/imports",
+        json={
+            "source_workspace_id": workspace_id(source),
+            "subject_id": destination_subject,
+            "items": [{"material_id": lecture, "title": "Черновая копия"}],
+        },
+    )
+    assert imported.status_code == 200, imported.text
+    copy = imported.json()["items"][0]["material_id"]
+    assert copy != lecture
+    card_status(friend, destination, copy)
+
+    before_build, continue_build = Event(), Event()
+    build = indexing.build_fragments
+
+    def pause_old_job(job, *args):
+        if (
+            str(job["material_id"]) == copy
+            and job["title"] == "Промежуточный заголовок"
+        ):
+            before_build.set()
+            assert continue_build.wait(10)
+        return build(job, *args)
+
+    monkeypatch.setattr(indexing, "build_fragments", pause_old_job)
+    card_path = f"{destination}/materials/{copy}"
+    try:
+        assert (
+            friend.patch(
+                card_path, json={"title": "Промежуточный заголовок"}
+            ).status_code
+            == 200
+        )
+        assert before_build.wait(5)
+        renamed = friend.patch(card_path, json={"title": "Подготовка к коллоквиуму"})
+        assert renamed.status_code == 200, renamed.text
+    finally:
+        continue_build.set()
+    card_status(friend, destination, copy)
+    (match,) = public_search(friend, destination, "Подготовка к коллоквиуму")
+    assert match["material_id"] == copy and match["page"] is None
+    assert match["title"] == "Подготовка к коллоквиуму"
+    assert public_search(friend, destination, "Промежуточный заголовок") == []
+    assert public_search(owner, source, "Подготовка к коллоквиуму") == []
+    assert (
+        public_search(owner, source, "Первичный конспект")[0]["material_id"] == lecture
+    )
+    for base, expected in ((source, lecture), (destination, copy)):
+        (match,) = internal_search(services, base, "Магнитогидродинамика")
+        assert match["material_id"] == expected and match["page"] == 1
+    assert index(services, source, copy).status_code == 404
+    assert owner.delete(source + "/share-link").status_code == 204
+    assert friend.get(card_path + "/file").status_code == 200
+    assert (
+        friend.get(source + "/search", params={"q": "Магнитогидродинамика"}).status_code
+        == 404
+    )
+
+
+def test_semantic_only_retrieval_and_isolation(services):
+    owner, friend = services.owner, services.friend
+    base, subject = register(owner)
+    foreign, _ = register(friend)
+    material = create(
+        owner,
+        base,
+        subject,
+        note=(
+            "Времена года сменяются из-за наклона земной оси и движения Земли вокруг Солнца. "
+            "Наклон меняет угол падения солнечных лучей и длительность дня."
+        ),
+    )
+    card_status(owner, base, material)
+    query = "Причины смены сезонов на нашей планете"
+    with psycopg.connect(services.settings.documents_database_url) as conn:
+        assert not conn.execute(
+            """SELECT 1 FROM search_index.fragments WHERE material_id = %s
+            AND terms @@ websearch_to_tsquery('search_index.study', %s)""",
+            (material, query),
+        ).fetchone()
+    (match,) = internal_search(services, base, query)
+    assert match["material_id"] == material and match["page"] is None
+    assert "наклона земной оси" in match["snippet"]
+    assert internal_search(services, foreign, query) == []
+    assert internal_search(services, base, "  ") == []
