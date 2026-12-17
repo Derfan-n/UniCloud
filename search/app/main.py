@@ -32,6 +32,7 @@ class Match(BaseModel):
     material_id: UUID
     page: int | None
     snippet: str | None
+    pages: list[int] | None = None
 
 
 class SearchResponse(BaseModel):
@@ -102,7 +103,7 @@ def create_app(settings: Settings | None = None):
                 return error(404, "material_not_found", "Материал не найден")
         return Response(status_code=202)
 
-    @app.post("/internal/search", response_model=SearchResponse)
+    @app.post("/internal/search", response_model=SearchResponse, response_model_exclude_unset=True)
     def find(body: SearchRequest, request: Request):
         state = request.app.state
         return {

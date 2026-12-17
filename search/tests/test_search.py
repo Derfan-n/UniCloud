@@ -357,3 +357,104 @@ def test_surname_inflection_with_other_materials(services):
     for name, expected in (("Лычкова", lecture), ("Петрова", other), ("Петров", other)):
         hits = public_search(owner, base, "лекции " + name)
         assert [hit["material_id"] for hit in hits] == [expected]
+
+
+@pytest.mark.parametrize(
+    ("question", "expected_page"),
+    [
+        ("Как узнать, из каких колебаний складывается сигнал?", 2),
+        ("Какие частоты составляют звуковой сигнал?", 2),
+        ("Как микрофон записывает звуки?", 1),
+        ("Как меняется звук от амплитуды?", 1),
+    ],
+)
+def test_pdf_prose_routes_paraphrases_to_relevant_pages(services, question, expected_page):
+    from pathlib import Path
+
+    owner = services.owner
+    base, subject = register(owner)
+    path = Path(__file__).resolve().parents[2] / "examples" / "signals.pdf"
+    mid = create(owner, base, subject, file=(path.name, path.read_bytes()))
+    card_status(owner, base, mid)
+    hit = next(h for h in public_search(owner, base, question) if h["material_id"] == mid)
+    assert hit["page"] == expected_page
+    scenarios = hit.get("pages", [hit["page"]])
+    assert len(set(scenarios)) == len(scenarios)
+    assert scenarios[0] == expected_page
+
+
+def test_formula_only_photo_searches_by_metadata(services):
+    from ocr_samples import FORMULA_ONLY, handwritten
+
+    owner = services.owner
+    base, subject = register(owner)
+    original = handwritten(FORMULA_ONLY)
+    mid = create(
+        owner, base, subject, title="Лист формул по алгебре",
+        file=("formulas.png", original),
+    )
+    card_status(owner, base, mid)
+    (hit,) = public_search(owner, base, "лист формул по алгебре")
+    assert hit["material_id"] == mid
+    assert owner.get(hit["open_url"]).content == original
+
+
+def test_pdf_refresh_migration_keeps_current_index_and_pending_job(services):
+    from pathlib import Path
+    from psycopg.rows import dict_row
+
+    owner = services.owner
+    base, subject = register(owner)
+    pdf_id = create(owner, base, subject, file=("ready.pdf", pdf("Старая лекция о звуке")))
+    name = "сохраняемая заметка"
+    note_id = create(owner, base, subject, note=name)
+    for mid in (pdf_id, note_id):
+        card_status(owner, base, mid)
+    migration = Path(indexing.__file__).resolve().parents[1] / "migrations/002_pdf_prose_revision.sql"
+    with psycopg.connect(services.settings.documents_database_url, row_factory=dict_row) as conn:
+        with conn.transaction(force_rollback=True):
+            conn.execute(migration.read_text())
+            state_sql = """
+                SELECT m.status, f.material_id AS fragment, j.generation
+                FROM public.materials m
+                JOIN search_index.fragments f ON f.workspace_id=m.workspace_id
+                 AND f.material_id=m.id AND f.ordinal=0
+                LEFT JOIN search_index.jobs j ON j.workspace_id=m.workspace_id AND j.material_id=m.id
+                WHERE m.workspace_id=%s AND m.id=%s
+            """
+            pdf_state = conn.execute(state_sql, (workspace_id(base), pdf_id)).fetchone()
+            assert pdf_state["status"] == "ready" and str(pdf_state["fragment"]) == pdf_id
+            assert pdf_state["generation"]
+            note_state = conn.execute(state_sql, (workspace_id(base), note_id)).fetchone()
+            assert note_state["status"] == "ready" and note_state["generation"] is None
+            conn.execute(migration.read_text())
+            assert conn.execute(state_sql, (workspace_id(base), pdf_id)).fetchone() == pdf_state
+
+
+def test_failed_pdf_refresh_preserves_fragments_and_search_status(services):
+    from psycopg.rows import dict_row
+
+    owner = services.owner
+    base, subject = register(owner)
+    pid = create(owner, base, subject, file=("ready.pdf", pdf("Старая лекция о звуке")))
+    card_status(owner, base, pid)
+    with psycopg.connect(services.settings.documents_database_url, row_factory=dict_row) as conn:
+        with conn.transaction(force_rollback=True):
+            key = (workspace_id(base), pid)
+            (row,) = conn.execute(
+                """INSERT INTO search_index.jobs (workspace_id, material_id, index_revision, generation)
+                   SELECT workspace_id, id, index_revision, %s FROM public.materials
+                   WHERE workspace_id=%s AND id=%s RETURNING *""",
+                (uuid4(), *key),
+            ).fetchall()
+            indexing.finish(conn, row, None)
+            assert conn.execute(
+                "SELECT status FROM public.materials WHERE workspace_id=%s AND id=%s", key
+            ).fetchone()["status"] == "ready"
+            assert conn.execute(
+                """SELECT content FROM search_index.fragments WHERE workspace_id=%s
+                   AND material_id=%s AND ordinal > 0""", key
+            ).fetchone()["content"] == "Старая лекция о звуке"
+            assert conn.execute(
+                "SELECT 1 FROM search_index.jobs WHERE workspace_id=%s AND material_id=%s", key
+            ).fetchone() is None

@@ -19,6 +19,7 @@ export type Hit = Pick<Material, 'title' | 'file_type' | 'open_url'> & {
   subject: string
   snippet: string | null
   page: number | null
+  pages?: number[]
 }
 export type ImportResult = {
   source_material_id: string
@@ -94,6 +95,7 @@ export function workspace(id: string) {
     add: (data: FormData) => request<Material>(base + '/materials', 'POST', data),
     rename: (mid: string, title: string) =>
       request<Material>(base + '/materials/' + encodeURIComponent(mid), 'PATCH', { title }),
+    remove: (mid: string) => request<void>(base + '/materials/' + encodeURIComponent(mid), 'DELETE'),
     search: (query: string, signal: AbortSignal) =>
       request<{ items: Hit[] }>(
         base + '/search?q=' + encodeURIComponent(query),

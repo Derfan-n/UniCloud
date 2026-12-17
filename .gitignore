@@ -1,3 +1,4 @@
 .env
 *.zip
 sites/polka/.openai/hosting.json
+.venv-rehearsal/

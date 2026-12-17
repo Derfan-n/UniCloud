@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 class Match(BaseModel):
     material_id: UUID
     page: PositiveInt | None = None
+    pages: list[PositiveInt] | None = None
     snippet: str | None = None
 
 

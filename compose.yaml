@@ -44,6 +44,9 @@ services:
       backend: {condition: service_healthy}
     environment:
       <<: *db
+      VISION_OCR_ENABLED: ${VISION_OCR_ENABLED:-false}
+      YANDEX_API_KEY: ${YANDEX_API_KEY:-}
+      YANDEX_FOLDER_ID: ${YANDEX_FOLDER_ID:-}
     volumes:
       - originals:/storage:ro
     healthcheck:

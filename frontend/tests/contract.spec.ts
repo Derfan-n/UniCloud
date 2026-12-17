@@ -52,6 +52,7 @@ const hit: Hit = {
   subject: subjects[0].name,
   file_type: 'pdf',
   page: 12,
+  pages: [12, 4],
   snippet: 'Преобразование Фурье позволяет…',
   open_url: materials[0].open_url,
 }
@@ -122,6 +123,8 @@ test('Поиск и PDF.js на странице 12', async ({ page }) => {
   await expect(page.locator('canvas')).toBeVisible()
   await page.getByLabel('Предыдущая страница').click()
   await expect(page.getByText('Стр. 11 из 12')).toBeVisible()
+  await page.getByRole('button', { name: 'Стр. 4', exact: true }).click()
+  await expect(page.getByText('Стр. 4 из 12')).toBeVisible()
 })
 test('Статусы, валидация и ошибка сервера', async ({ page }) => {
   await mock(page, false, [

@@ -162,12 +162,27 @@ test('Две базы, загрузка, поиск, импорт, дублик�
   await expect(friend.getByLabel('Название копии')).toHaveValue('Таблица')
   await button(page, 'Отозвать ссылку').click()
   await expect(page.getByRole('status')).toContainText('отозвана')
+  await page.keyboard.press('Escape')
   await friend.getByRole('dialog').getByRole('button', { name: 'Сохранить к себе (1)' }).click()
   await expect(friend.getByRole('alert')).toBeVisible()
   await friend.reload()
   await expect(friend.getByText('Доступ по ссылке закрыт')).toBeVisible()
   await friend.getByText('Перейти в свою базу').click()
   await expect(friend.locator('.card')).toHaveCount(2)
+  await button(friend, 'Открыть Гармонический анализ').click()
+  await expect(friend.locator('canvas')).toBeVisible()
+  await friend.keyboard.press('Escape')
+
+  await page.getByRole('button', { name: 'Действия · Лекция 5', exact: true }).click()
+  await button(page, 'Удалить материал').click()
+  await expect(page.getByRole('dialog')).toContainText('Сохранённые друзьями копии останутся')
+  await button(page, 'Отмена').click()
+  await expect(page.getByRole('heading', { name: 'Лекция 5', exact: true })).toBeVisible()
+  await button(page, 'Действия · Лекция 5').click()
+  await button(page, 'Удалить материал').click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Удалить', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Лекция 5', exact: true })).toHaveCount(0)
+  await friend.reload()
   await button(friend, 'Открыть Гармонический анализ').click()
   await expect(friend.locator('canvas')).toBeVisible()
   await friend.close()
@@ -246,4 +261,29 @@ test('Владелец создаёт тег через фильтр или пр
   await expect(guestFilter.locator('option[value="new"]')).toHaveCount(0)
   await expect(friend.locator('.card .tag')).toHaveText('Билеты')
   await friend.close()
+})
+
+test('Смысловой поиск открывает разные страницы одного PDF', async ({ page }) => {
+  const { readFile } = await import('node:fs/promises')
+  await page.goto('/')
+  await register(page, crypto.randomUUID() + '@example.com')
+  await button(page, 'Создать предмет').click()
+  await page.getByPlaceholder('Например, высшая математика').fill('Сигналы и системы')
+  await page.getByRole('dialog').getByRole('button', { name: 'Создать предмет' }).click()
+  await add(page, 'Гармонический разбор', {
+    name: 'signals.pdf',
+    mimeType: 'application/pdf',
+    buffer: await readFile(new URL('../../examples/signals.pdf', import.meta.url)),
+  })
+  await expect(page.locator('.pending')).toHaveCount(0, { timeout: 35000 })
+  const input = page.getByLabel('Поиск по базе')
+  for (const [q, pageNum] of [
+    ['Как узнать, из каких колебаний складывается сигнал?', 2],
+    ['Как микрофон записывает звуки?', 1],
+  ] as const) {
+    await input.fill(q)
+    await button(page, new RegExp('Открыть Гармонический разбор, стр\\. ' + pageNum)).click()
+    await expect(page.locator('canvas')).toBeVisible()
+    await page.keyboard.press('Escape')
+  }
 })
