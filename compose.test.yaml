@@ -22,6 +22,7 @@ services:
     volumes:
       - ./backend:/tests/backend:ro
       - ./search:/tests/search:ro
+      - ./examples:/tests/examples:ro
     environment:
       TEST_USERS_DATABASE_URL: postgresql://tester:local_test_only@db/users
       TEST_DOCUMENTS_DATABASE_URL: postgresql://tester:local_test_only@db/documents

@@ -2,6 +2,7 @@ import logging
 from threading import Event
 from uuid import UUID, uuid4
 
+import numpy as np
 import psycopg
 from pgvector.psycopg import register_vector
 from psycopg.rows import dict_row
@@ -68,9 +69,21 @@ def build_fragments(job: dict, settings: Settings, model: E5, ocr: OCR):
         field: job[field] or "" for field in ("title", "author", "subject", "tag")
     }
     fragments = [(None, None)]
-    for page, text in extract(job, settings.storage_root, ocr):
-        fragments.extend((page, chunk) for chunk in model.chunks(text))
+    contexts = {}
+    for source in extract(job, settings.storage_root, ocr):
+        chunks = list(model.chunks(source.content))
+        # Never blend a full-page context into a particular chunk of a long page.
+        # For short digital pages use full-page and explanatory-prose views.
+        if len(chunks) == 1 and source.prose:
+            prose = " ".join(source.prose.split())
+            if prose != chunks[0]:
+                contexts[len(fragments)] = prose
+        fragments.extend((source.page, chunk) for chunk in chunks)
     texts = ["\n".join(metadata.values()), *(text for _, text in fragments[1:])]
+    embeddings = list(model.passages(texts))
+    for ordinal, prose in zip(contexts, model.passages(list(contexts.values())), strict=True):
+        composite = 0.25 * embeddings[ordinal] + 0.75 * prose
+        embeddings[ordinal] = composite / np.linalg.norm(composite)
     return [
         dict(
             job,
@@ -81,7 +94,7 @@ def build_fragments(job: dict, settings: Settings, model: E5, ocr: OCR):
             embedding=embedding,
         )
         for ordinal, ((page, text), embedding) in enumerate(
-            zip(fragments, model.passages(texts), strict=True)
+            zip(fragments, embeddings, strict=True)
         )
     ]
 
@@ -90,7 +103,8 @@ def finish(conn, job: dict, fragments: list[dict] | None):
     key = (job["workspace_id"], job["material_id"])
     with conn.transaction():
         row = conn.execute(
-            "SELECT index_revision FROM public.materials WHERE workspace_id = %s AND id = %s FOR UPDATE",
+            "SELECT index_revision, status FROM public.materials "
+            "WHERE workspace_id = %s AND id = %s FOR UPDATE",
             key,
         ).fetchone()
         if row is None:
@@ -100,6 +114,9 @@ def finish(conn, job: dict, fragments: list[dict] | None):
             (*key, job["generation"]),
         )
         if removed.rowcount == 0 or row["index_revision"] != job["index_revision"]:
+            return
+        # A failed background refresh must not replace a usable ready index.
+        if fragments is None and row["status"] == "ready":
             return
         conn.execute(
             "DELETE FROM search_index.fragments WHERE workspace_id = %s AND material_id = %s",

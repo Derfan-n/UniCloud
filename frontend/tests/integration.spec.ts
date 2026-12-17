@@ -262,3 +262,28 @@ test('Владелец создаёт тег через фильтр или пр
   await expect(friend.locator('.card .tag')).toHaveText('Билеты')
   await friend.close()
 })
+
+test('Смысловой поиск открывает разные страницы одного PDF', async ({ page }) => {
+  const { readFile } = await import('node:fs/promises')
+  await page.goto('/')
+  await register(page, crypto.randomUUID() + '@example.com')
+  await button(page, 'Создать предмет').click()
+  await page.getByPlaceholder('Например, высшая математика').fill('Сигналы и системы')
+  await page.getByRole('dialog').getByRole('button', { name: 'Создать предмет' }).click()
+  await add(page, 'Гармонический разбор', {
+    name: 'signals.pdf',
+    mimeType: 'application/pdf',
+    buffer: await readFile(new URL('../../examples/signals.pdf', import.meta.url)),
+  })
+  await expect(page.locator('.pending')).toHaveCount(0, { timeout: 35000 })
+  const input = page.getByLabel('Поиск по базе')
+  for (const [q, pageNum] of [
+    ['Как узнать, из каких колебаний складывается сигнал?', 2],
+    ['Как микрофон записывает звуки?', 1],
+  ] as const) {
+    await input.fill(q)
+    await button(page, new RegExp('Открыть Гармонический разбор, стр\\. ' + pageNum)).click()
+    await expect(page.locator('canvas')).toBeVisible()
+    await page.keyboard.press('Escape')
+  }
+})
