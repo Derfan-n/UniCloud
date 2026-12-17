@@ -124,9 +124,10 @@ export function Auth({ done, close, saving }: AuthProps) {
 export function NameForm({
   title,
   value = '',
+  tag = false,
   save,
   close,
-}: { title: string; value?: string; save: (name: string) => Promise<void> } & Dismiss) {
+}: { title: string; value?: string; tag?: boolean; save: (name: string) => Promise<void> } & Dismiss) {
   const { busy, error, run } = useTask()
   const [name, setName] = useState(value)
   return (
@@ -145,16 +146,16 @@ export function NameForm({
           <input
             data-focus
             required
-            maxLength={200}
+            maxLength={tag ? 50 : 200}
             value={name}
             onChange={(e) => setName(e.target.value)}
             onFocus={(e) => e.target.select()}
-            placeholder={value || 'Например, высшая математика'}
+            placeholder={tag ? 'Например, Билеты' : value || 'Например, высшая математика'}
           />
         </label>
         <Alert>{error}</Alert>
         <button disabled={!name.trim() || busy} className="primary">
-          {value ? 'Сохранить' : 'Создать предмет'}
+          {tag ? 'Создать тег' : value ? 'Сохранить' : 'Создать предмет'}
         </button>
       </form>
     </Modal>
@@ -216,6 +217,8 @@ export function Add({
   client,
   subjects,
   tags,
+  initialTag,
+  onTag,
   initial,
   done,
   close,
@@ -224,6 +227,8 @@ export function Add({
   client: Client
   subjects: Named[]
   tags: Named[]
+  initialTag: string
+  onTag: (tag: Named) => void
   initial: string
   done: (item: Material) => void
   onSubject: (s: Named) => void
@@ -236,6 +241,8 @@ export function Add({
   const { busy, error, run, setError } = useTask()
   const resolve = useSubject(client, onSubject)
   const [choices] = useState(subjects)
+  const [tagId, setTagId] = useState(initialTag)
+  const [newTag, setNewTag] = useState('')
   function attach(f?: File) {
     if (!f) return
     setError('')
@@ -258,6 +265,12 @@ export function Add({
     void run(async () => {
       data.set('subject_id', await resolve(data))
       data.delete('subject')
+      if (tagId === 'new') {
+        const tag = await client.createTag(newTag.trim())
+        onTag(tag)
+        setTagId(tag.id)
+        data.set('tag_id', tag.id)
+      }
       done(await client.add(data))
     })
   }
@@ -338,7 +351,7 @@ export function Add({
         <SubjectField subjects={choices} initial={initial} />
         <label>
           Тег
-          <select required defaultValue="" name="tag_id">
+          <select required value={tagId} onChange={(e) => setTagId(e.target.value)} name="tag_id">
             <option value="" disabled>
               Выберите тег
             </option>
@@ -347,8 +360,23 @@ export function Add({
                 {cap(t.name)}
               </option>
             ))}
+            <option value="new">＋ Новый тег</option>
           </select>
         </label>
+        {tagId === 'new' && (
+          <label>
+            Название тега
+            <input
+              required
+              autoFocus
+              maxLength={50}
+              pattern=".*\S.*"
+              placeholder="Например, Билеты"
+              value={newTag}
+              onChange={(e) => setNewTag(e.target.value)}
+            />
+          </label>
+        )}
         <label>
           Автор или преподаватель <span>· необязательно</span>
           <input name="author" maxLength={200} placeholder="Имя и фамилия" />

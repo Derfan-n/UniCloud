@@ -55,6 +55,7 @@ type Dialog =
   | 'add'
   | 'rename'
   | 'subject'
+  | 'tag'
   | 'share'
   | 'actions'
   | 'profile'
@@ -272,6 +273,9 @@ export function Library({ user, id, login }: Props) {
       close()
     } else show(dialog === 'saveAuth' ? 'import' : null)
   }
+  function addTag(item: Named) {
+    setData((d) => (d && !d.tags.some((t) => t.id === item.id) ? { ...d, tags: [...d.tags, item] } : d))
+  }
   function addSubject(s: Named) {
     setData((d) => d && { ...d, subjects: [...d.subjects, s] })
   }
@@ -459,8 +463,12 @@ export function Library({ user, id, login }: Props) {
               icon={<Tag />}
               label="Тег"
               value={tag}
-              options={{ '': 'Все теги', ...Object.fromEntries(tags.map((t) => [t.id, cap(t.name)])) }}
-              change={setTag}
+              options={{
+                '': 'Все теги',
+                ...Object.fromEntries(tags.map((t) => [t.id, cap(t.name)])),
+                ...(!guest ? { new: '＋ Новый тег' } : {}),
+              }}
+              change={(value) => (value === 'new' ? show('tag') : setTag(value))}
             />
             <Picker
               icon={<Files />}
@@ -663,6 +671,22 @@ export function Library({ user, id, login }: Props) {
       )}
       {!guest && (
         <>
+          {dialog === 'tag' && (
+            <NameForm
+              title="Новый тег"
+              tag
+              close={close}
+              save={async (name) => {
+                const item = await client.createTag(name)
+                addTag(item)
+                notify(
+                  tags.some((t) => t.id === item.id)
+                    ? 'Такой тег уже есть'
+                    : 'Тег «' + item.name + '» создан',
+                )
+              }}
+            />
+          )}
           {dialog === 'subject' && (
             <NameForm
               title="Новый предмет"
@@ -681,6 +705,8 @@ export function Library({ user, id, login }: Props) {
               client={client}
               subjects={subjects}
               tags={tags}
+              initialTag={tag}
+              onTag={addTag}
               initial={subject ? tab : ''}
               onSubject={addSubject}
               close={close}

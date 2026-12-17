@@ -1,0 +1,7 @@
+FROM polka-search:latest
+USER root
+RUN pip install --no-cache-dir pytest==9.0.2 python-multipart==0.0.22 \
+    && apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
+USER 10001:10001
+WORKDIR /tests
