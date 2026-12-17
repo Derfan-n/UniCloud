@@ -9,6 +9,7 @@ from fastapi import (
     Form,
     Query,
     Request,
+    Response,
     UploadFile,
 )
 from fastapi.responses import FileResponse
@@ -40,6 +41,18 @@ Owners = [Depends(owner_access)]
 
 class SubjectBody(BaseModel):
     name: Name
+
+
+class TagBody(BaseModel):
+    name: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=1,
+            max_length=50,
+            pattern=r"^[^\x00-\x1f]+$",
+        ),
+    ]
 
 
 class RenameBody(BaseModel):
@@ -166,9 +179,59 @@ def create_subject(workspace_id: UUID, body: SubjectBody, state: Services):
 
 
 @router.get("/tags", dependencies=Readers)
-def list_tags(state: Services):
+def list_tags(workspace_id: UUID, state: Services):
     with state.documents.connection() as conn:
-        return conn.execute("SELECT id, name FROM tags ORDER BY id").fetchall()
+        return conn.execute(
+            "SELECT id, name FROM tags WHERE workspace_id IS NULL OR workspace_id = %s ORDER BY id",
+            (workspace_id,),
+        ).fetchall()
+
+
+def ensure_tag(conn, workspace_id: UUID, name: str):
+    existing = conn.execute(
+        """
+        SELECT id, name FROM tags
+        WHERE lower(name COLLATE pg_c_utf8) = lower(%s COLLATE pg_c_utf8)
+          AND (workspace_id IS NULL OR workspace_id = %s)
+        ORDER BY workspace_id NULLS FIRST
+        LIMIT 1
+        """,
+        (name, workspace_id),
+    ).fetchone()
+    if existing:
+        return existing, False
+    tag = conn.execute(
+        """
+        INSERT INTO tags (id, name, workspace_id) VALUES (%s, %s, %s)
+        ON CONFLICT (workspace_id, lower(name COLLATE pg_c_utf8)) DO NOTHING
+        RETURNING id, name
+        """,
+        (uuid4().hex, name, workspace_id),
+    ).fetchone()
+    if tag:
+        return tag, True
+    # Another request committed this name after our first read.
+    return conn.execute(
+        """
+        SELECT id, name FROM tags
+        WHERE workspace_id = %s
+          AND lower(name COLLATE pg_c_utf8) = lower(%s COLLATE pg_c_utf8)
+        """,
+        (workspace_id, name),
+    ).fetchone(), False
+
+
+@router.post(
+    "/tags",
+    status_code=201,
+    dependencies=Owners,
+    responses={200: {"description": "Существующий тег"}},
+)
+def create_tag(workspace_id: UUID, body: TagBody, response: Response, state: Services):
+    with state.documents.connection() as conn:
+        tag, created = ensure_tag(conn, workspace_id, body.name)
+        response.status_code = 201 if created else 200
+        return tag
 
 
 @router.get("/materials", dependencies=Readers)
@@ -209,7 +272,10 @@ def create_material(
     ):
         verify_subject(conn, workspace_id, subject_id)
         if (
-            conn.execute("SELECT 1 FROM tags WHERE id = %s", (tag_id,)).fetchone()
+            conn.execute(
+                "SELECT 1 FROM tags WHERE id = %s AND (workspace_id IS NULL OR workspace_id = %s)",
+                (tag_id, workspace_id),
+            ).fetchone()
             is None
         ):
             raise error(422, "invalid_tag", "Выберите тег из списка")
@@ -395,6 +461,13 @@ def import_materials(
                     )
                     continue
 
+                source_tag = docs.execute(
+                    "SELECT name FROM tags WHERE id = %s AND (workspace_id IS NULL OR workspace_id = %s)",
+                    (source["tag_id"], body.source_workspace_id),
+                ).fetchone()
+                if not source_tag:
+                    raise not_found()
+                local_tag, _ = ensure_tag(docs, workspace_id, source_tag["name"])
                 material_id, key = uuid4(), None
                 if source["storage_key"] is not None:
                     try:
@@ -411,7 +484,7 @@ def import_materials(
                     material_id=material_id,
                     workspace_id=workspace_id,
                     subject_id=body.subject_id,
-                    tag_id=source["tag_id"],
+                    tag_id=local_tag["id"],
                     title=item.title or source["title"],
                     author=source["author"],
                     file_type=source["file_type"],

@@ -1,0 +1,28 @@
+name: polka-check
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    tmpfs:
+      - /var/lib/postgresql/data
+    environment:
+      POSTGRES_USER: tester
+      POSTGRES_PASSWORD: local_test_only
+    volumes:
+      - ./deploy/init.sql:/docker-entrypoint-initdb.d/10-polka.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U tester -d documents"]
+      interval: 2s
+      retries: 20
+  tests:
+    build:
+      context: ./deploy
+      dockerfile: Dockerfile.tests
+    depends_on:
+      db: {condition: service_healthy}
+    volumes:
+      - ./backend:/tests/backend:ro
+      - ./search:/tests/search:ro
+    environment:
+      TEST_USERS_DATABASE_URL: postgresql://tester:local_test_only@db/users
+      TEST_DOCUMENTS_DATABASE_URL: postgresql://tester:local_test_only@db/documents
+    command: ["sh", "-ec", "cd /tests/backend && python -m pytest -q -p no:cacheprovider && cd /tests && python -m pytest -q -p no:cacheprovider search/tests"]

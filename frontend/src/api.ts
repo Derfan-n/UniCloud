@@ -85,6 +85,7 @@ export function workspace(id: string) {
     info: (signal?: AbortSignal) => request<Workspace>(base, 'GET', undefined, signal),
     subjects: (signal?: AbortSignal) => request<Named[]>(base + '/subjects', 'GET', undefined, signal),
     tags: (signal?: AbortSignal) => request<Named[]>(base + '/tags', 'GET', undefined, signal),
+    createTag: (name: string) => request<Named>(base + '/tags', 'POST', { name }),
     createSubject: (name: string) => request<Named>(base + '/subjects', 'POST', { name }),
     materials: (signal?: AbortSignal) =>
       request<Material[]>(base + '/materials', 'GET', undefined, signal),

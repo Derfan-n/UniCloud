@@ -332,3 +332,28 @@ def test_semantic_only_retrieval_and_isolation(services):
     assert "наклона земной оси" in match["snippet"]
     assert internal_search(services, foreign, query) == []
     assert internal_search(services, base, "  ") == []
+
+
+def test_surname_inflection_with_other_materials(services):
+    owner = services.owner
+    base, subject = register(owner)
+    lecture = create(owner, base, subject, title="Из чего состоит звук?", note="Музыка")
+    other = (
+        owner.post(
+            base + "/materials",
+            data={
+                "subject_id": subject,
+                "title": "Лекции по оптике",
+                "tag_id": "lecture",
+                "author": "В. Н. Петров",
+            },
+            files={"note_text": (None, "Лучи и линзы")},
+        )
+        .raise_for_status()
+        .json()["id"]
+    )
+    for item in (lecture, other):
+        card_status(owner, base, item)
+    for name, expected in (("Лычкова", lecture), ("Петрова", other), ("Петров", other)):
+        hits = public_search(owner, base, "лекции " + name)
+        assert [hit["material_id"] for hit in hits] == [expected]

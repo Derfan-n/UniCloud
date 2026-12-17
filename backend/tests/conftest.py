@@ -1,15 +1,21 @@
 import json
 import os
+from contextlib import contextmanager
 from dataclasses import dataclass
+from shutil import copyfile
+from uuid import uuid4
 
 import httpx
+import psycopg
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
 
+from app import migrate as migrations
 from app.config import Settings
 from app.main import create_app
-from app.migrate import migrate
 
 
 class SearchStub:
@@ -50,16 +56,16 @@ def database_urls():
             "Set TEST_USERS_DATABASE_URL and TEST_DOCUMENTS_DATABASE_URL to two test databases"
         )
     for url, target in ((users, "users"), (documents, "documents")):
-        migrate(url, target)
-        migrate(url, target)
+        migrations.migrate(url, target)
+        migrations.migrate(url, target)
     return users, documents
 
 
-@pytest.fixture
-def scenario(database_urls, tmp_path):
+@contextmanager
+def serve_scenario(database_urls, storage_root):
     settings = Settings(
         *database_urls,
-        storage_root=tmp_path,
+        storage_root=storage_root,
         public_base_url="http://testserver",
         max_upload_bytes=1024 * 1024,
     )
@@ -67,3 +73,34 @@ def scenario(database_urls, tmp_path):
     app = create_app(settings, search_transport=httpx.MockTransport(search.handle))
     with TestClient(app) as owner:
         yield Scenario(owner, app, search, settings)
+
+
+@pytest.fixture
+def scenario(database_urls, tmp_path):
+    with serve_scenario(database_urls, tmp_path) as running:
+        yield running
+
+
+@pytest.fixture
+def legacy_scenario(database_urls, tmp_path, monkeypatch):
+    users, documents = database_urls
+    schema = f"tag_upgrade_{uuid4().hex}"
+    legacy_documents = make_conninfo(documents, options=f"-csearch_path={schema}")
+    legacy_migrations = tmp_path / "migrations"
+    (legacy_migrations / "documents").mkdir(parents=True)
+    baseline = "documents/001_initial.sql"
+    copyfile(migrations.MIGRATIONS / baseline, legacy_migrations / baseline)
+
+    identifier = sql.Identifier(schema)
+    with psycopg.connect(documents, autocommit=True) as conn:
+        conn.execute(sql.SQL("CREATE SCHEMA {}").format(identifier))
+        try:
+            with monkeypatch.context() as legacy:
+                legacy.setattr(migrations, "MIGRATIONS", legacy_migrations)
+                migrations.migrate(legacy_documents, "documents")
+            with serve_scenario(
+                (users, legacy_documents), tmp_path / "originals"
+            ) as running:
+                yield running
+        finally:
+            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(identifier))

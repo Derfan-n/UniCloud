@@ -2,15 +2,25 @@ from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
 from threading import Barrier
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zipfile import ZipFile
 
 import psycopg
 import pytest
 
+from app.migrate import migrate
+
 
 PDF = b"%PDF-1.7\ncourse notes\n%%EOF\n"
 PASSWORD = "correct horse battery staple"
+
+LEGACY_TAGS = {
+    "lecture": "лекция",
+    "seminar": "семинар",
+    "notes": "конспект",
+    "lab-prep": "подготовка к лабораторной",
+    "report": "отчёт",
+}
 
 
 def register(client):
@@ -44,11 +54,12 @@ def create(
     filename="lecture.pdf",
     note=None,
     title="Лекция",
+    tag_id="lecture",
 ):
     data = {
         "title": title,
         "subject_id": subject_id,
-        "tag_id": "lecture",
+        "tag_id": tag_id,
         "author": "Лычков",
     }
     files = (
@@ -65,6 +76,164 @@ def import_body(source, subject_id, *items):
         "subject_id": subject_id,
         "items": list(items),
     }
+
+
+def assert_tags(client, base, expected):
+    response = client.get(base + "/tags")
+    assert response.status_code == 200
+    assert response.json() == [
+        {"id": tag_id, "name": name} for tag_id, name in sorted(expected.items())
+    ]
+
+
+def test_tag_migration_preserves_existing_material(legacy_scenario):
+    owner = legacy_scenario.owner
+    _, base = register(owner)
+    subject_id = subject(owner, base)
+    material_id = uuid4()
+    url = legacy_scenario.settings.documents_database_url
+    with psycopg.connect(url) as conn:
+        conn.execute(
+            """
+            INSERT INTO materials
+                (id, workspace_id, subject_id, tag_id, title, file_type, note_text, content_hash)
+            VALUES (%s, %s, %s, 'report', 'Старый отчёт', 'note', 'Текст', 'example')
+            """,
+            (material_id, base.rsplit("/", 1)[-1], subject_id),
+        )
+    for _ in range(2):
+        migrate(url, "documents")
+    assert_tags(owner, base, LEGACY_TAGS)
+    old = owner.get(f"{base}/materials/{material_id}").raise_for_status().json()
+    assert (old["title"], old["note_text"], old["tag_id"]) == (
+        "Старый отчёт",
+        "Текст",
+        "report",
+    )
+    response = owner.post(base + "/tags", json={"name": "Практикум"})
+    assert response.status_code == 201
+    tag = response.json()
+    new = create(owner, base, subject_id, note="Новая работа", tag_id=tag["id"])
+    assert owner.get(new["open_url"]).json() == new
+
+
+def test_personal_tag_validation_and_concurrent_deduplication(scenario):
+    owner = scenario.owner
+    _, base = register(owner)
+    assert_tags(owner, base, LEGACY_TAGS)
+    for name in ("   ", "x" * 51, "x\x00y"):
+        assert owner.post(base + "/tags", json={"name": name}).status_code == 422
+    for name in ("я", "я" * 50):
+        response = owner.post(base + "/tags", json={"name": f" {name} "})
+        assert response.status_code == 201
+        assert response.json()["name"] == name
+    standard = owner.post(base + "/tags", json={"name": " ЛЕКЦИЯ "})
+    assert standard.status_code == 200
+    assert standard.json() == {"id": "lecture", "name": "лекция"}
+
+    barrier = Barrier(2)
+    cookies = dict(owner.cookies)
+
+    def add_tag(name):
+        browser = scenario.browser(cookies=cookies)
+        barrier.wait(timeout=5)
+        return browser.post(base + "/tags", json={"name": name})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(add_tag, [" Зачёт ", "ЗАЧЁТ"]))
+    assert sorted(result.status_code for result in results) == [200, 201]
+    assert results[0].json() == results[1].json()
+    tag = results[0].json()
+    assert tag["name"] in {"Зачёт", "ЗАЧЁТ"}
+    duplicate = owner.post(base + "/tags", json={"name": "зачёт"})
+    assert duplicate.status_code == 200
+    assert duplicate.json() == tag
+
+
+def test_private_tags_and_import(scenario):
+    owner, friend, guest = scenario.owner, scenario.browser(), scenario.browser()
+    _, source = register(owner)
+    _, destination = register(friend)
+    source_subject = subject(owner, source)
+    destination_subject = subject(friend, destination)
+    source_tags = [
+        owner.post(source + "/tags", json={"name": name}).raise_for_status().json()
+        for name in ("Зачёт", "Практикум")
+    ]
+    assert_tags(friend, destination, LEGACY_TAGS)
+    data = {
+        "title": "Материал",
+        "subject_id": destination_subject,
+        "tag_id": source_tags[0]["id"],
+        "note_text": "Ответы",
+    }
+    materials = [
+        create(owner, source, source_subject, note=tag["name"], tag_id=tag["id"])
+        for tag in source_tags
+    ]
+    accept_url = share(owner, source)
+    for browser in (guest, friend):
+        assert browser.get(source + "/tags").status_code == 404
+        browser.post(accept_url).raise_for_status()
+        assert_tags(
+            browser,
+            source,
+            LEGACY_TAGS | {tag["id"]: tag["name"] for tag in source_tags},
+        )
+        assert browser.post(source + "/tags", json={"name": "Чужой"}).status_code == 403
+    assert friend.post(destination + "/materials", data=data).status_code == 422
+
+    existing_tag = (
+        friend.post(destination + "/tags", json={"name": "ЗАЧЁТ"})
+        .raise_for_status()
+        .json()
+    )
+    assert existing_tag["id"] != source_tags[0]["id"]
+    result = friend.post(
+        destination + "/imports",
+        json=import_body(
+            source,
+            destination_subject,
+            *({"material_id": item["id"]} for item in materials),
+        ),
+    )
+    imported = result.raise_for_status().json()["items"]
+    assert [item["status"] for item in imported] == ["imported", "imported"]
+    copy_ids = [item["material_id"] for item in imported]
+    owner.delete(source + "/share-link").raise_for_status()
+    assert friend.get(source + "/tags").status_code == 404
+    assert guest.get(source + "/tags").status_code == 404
+    copies = [
+        friend.get(f"{destination}/materials/{copy_id}").raise_for_status().json()
+        for copy_id in copy_ids
+    ]
+    assert copies[0]["tag_id"] == existing_tag["id"]
+    assert copies[1]["tag_id"] != source_tags[1]["id"]
+    assert_tags(
+        friend,
+        destination,
+        LEGACY_TAGS | {existing_tag["id"]: "ЗАЧЁТ", copies[1]["tag_id"]: "Практикум"},
+    )
+    with psycopg.connect(scenario.settings.documents_database_url) as conn:
+        indexed_tags = conn.execute(
+            """
+            SELECT m.id, t.name FROM materials m JOIN tags t ON t.id = m.tag_id
+            WHERE m.workspace_id = %s AND m.id = ANY(%s)
+            """,
+            (destination.rsplit("/", 1)[-1], [UUID(copy_id) for copy_id in copy_ids]),
+        ).fetchall()
+    assert {str(material_id): name for material_id, name in indexed_tags} == dict(
+        zip(copy_ids, ("ЗАЧЁТ", "Практикум"), strict=True)
+    )
+    assert scenario.search.indexes[-2:] == [
+        {"workspace_id": destination.rsplit("/", 1)[-1], "material_id": copy_id}
+        for copy_id in copy_ids
+    ]
+    scenario.search.matches = [{"material_id": copy_id} for copy_id in copy_ids]
+    found = friend.get(
+        destination + "/search", params={"q": "Зачёт"}
+    ).raise_for_status()
+    assert [item["material_id"] for item in found.json()["items"]] == copy_ids
 
 
 def test_session_and_origin(scenario):
