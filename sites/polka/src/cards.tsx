@@ -18,6 +18,7 @@ export type Entry = Pick<Material, 'id' | 'title' | 'file_type' | 'open_url'> &
     subject: string
     tag: string
     page?: Hit['page']
+    pages?: Hit['pages']
     snippet?: Hit['snippet']
   }
 export function Status({ item }: { item: Entry }) {

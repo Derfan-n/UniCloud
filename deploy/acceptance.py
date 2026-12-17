@@ -77,7 +77,7 @@ def wait_ready(client, workspace, ids, timeout=80):
         sleep(0.4)
 
 
-def run(stack, base, semantic):
+def run(stack, base, semantic, semantic_first=False):
     owner, a = account(stack, base)
     friend, b = account(stack, base)
     guest = client(stack, base)
@@ -144,12 +144,15 @@ def run(stack, base, semantic):
         )
     pdf = materials["преобразование Фурье"]
     assert search(owner, a, "лекции Лычкова")[0]["material_id"] == pdf["id"]
-    if semantic:
+    if semantic or semantic_first:
         top = search(owner, a, PARAPHRASE)[:3]
-        assert any(
-            hit["material_id"] == pdf["id"] and hit["page"] == 2 for hit in top
-        ), f"Paraphrase did not find page 2 in the first three results: {top}"
-        print("PASS: paraphrase finds PDF page 2 in top 3")
+        hit = next((h for h in top if h["material_id"] == pdf["id"]), None)
+        assert hit and 2 in hit.get("pages", [hit["page"]]), (
+            f"Paraphrase did not offer PDF page 2 among the first three page choices: {top}"
+        )
+        print(f"PASS: paraphrase offers PDF pages {hit.get('pages', [hit['page']])}")
+        if semantic_first:
+            assert hit["page"] == 2, f"Paraphrase opened page {hit['page']} instead of 2"
 
     assert friend.get(a + "/search?q=lecture").status_code == 404
     assert friend.get(pdf["open_url"]).status_code == 404
@@ -193,19 +196,24 @@ def run(stack, base, semantic):
     assert guest.get(pdf["open_url"]).status_code == 404
     assert friend.post(b + "/imports", json=body).status_code == 404
     assert friend.get(copy_path + "/file").raise_for_status().content == original
-    print("PASS: five materials, guest access, copy, deduplication, rename and revocation")
+    owner.delete(a + "/materials/" + pdf["id"]).raise_for_status()
+    assert owner.get(pdf["open_url"]).status_code == 404
+    assert friend.get(copy_path + "/file").raise_for_status().content == original
+    print("PASS: five materials, guest access, copy, deduplication, rename, revocation and deletion")
+
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--semantic", action="store_true", help="also check a paraphrased query")
+    parser.add_argument("--semantic-first", action="store_true", help="also require page 2 as the first page")
     args = parser.parse_args()
     try:
         base = local_base(os.environ.get("TEST_URL", DEFAULT_BASE))
     except ValueError as exc:
         parser.error(str(exc))
     with ExitStack() as stack:
-        run(stack, base, args.semantic)
+        run(stack, base, args.semantic, args.semantic_first)
 
 
 if __name__ == "__main__":

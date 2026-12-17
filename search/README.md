@@ -67,7 +67,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8001
 | `SEARCH_MODEL_THREADS` | Число потоков ONNX для одной операции. По умолчанию `2` |
 | `SEARCH_MIN_SIMILARITY` | Нижний порог косинусной близости для векторных совпадений, от `0` до `1`. По умолчанию `0.84` |
 | `OCR_TIMEOUT_SECONDS` | Тайм-аут одного вызова OCR. По умолчанию `20` секунд |
-| `YANDEX_API_KEY`, `YANDEX_FOLDER_ID` | Установите обе переменные, чтобы отправлять фото и растровые страницы на [Yandex Vision OCR](https://aistudio.yandex.ru/ru/docs/vision/operations/ocr/text-detection-handwritten) для распознавания рукописей. При сбое используется результат Tesseract |
+| `YANDEX_API_KEY`, `YANDEX_FOLDER_ID` | Задайте VISION_OCR_ENABLED=true и обе переменные, чтобы отправлять фото и растровые страницы на [Yandex Vision OCR](https://aistudio.yandex.ru/ru/docs/vision/operations/ocr/text-detection-handwritten) для распознавания рукописей. При сбое используется результат Tesseract |
 
 ## Внутренний API
 

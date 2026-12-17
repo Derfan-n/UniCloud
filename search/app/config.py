@@ -16,6 +16,9 @@ class Settings:
 
     @classmethod
     def from_env(cls):
+        vision = os.environ.get("VISION_OCR_ENABLED", "false").strip().lower() in {"1", "true"}
+        if vision and not (os.environ.get("YANDEX_API_KEY") and os.environ.get("YANDEX_FOLDER_ID")):
+            raise ValueError("Enabled Vision OCR requires both Yandex credentials")
         config = cls(
             documents_database_url=os.environ["DOCUMENTS_DATABASE_URL"],
             storage_root=Path(os.environ.get("STORAGE_ROOT", "/storage")),
@@ -23,8 +26,8 @@ class Settings:
             model_threads=int(os.environ.get("SEARCH_MODEL_THREADS", "2")),
             min_similarity=float(os.environ.get("SEARCH_MIN_SIMILARITY", "0.84")),
             ocr_timeout=float(os.environ.get("OCR_TIMEOUT_SECONDS", "20")),
-            yandex_api_key=os.environ.get("YANDEX_API_KEY", ""),
-            yandex_folder_id=os.environ.get("YANDEX_FOLDER_ID", ""),
+            yandex_api_key=os.environ.get("YANDEX_API_KEY", "") if vision else "",
+            yandex_folder_id=os.environ.get("YANDEX_FOLDER_ID", "") if vision else "",
         )
         if bool(config.yandex_api_key) != bool(config.yandex_folder_id):
             raise ValueError(
