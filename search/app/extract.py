@@ -98,7 +98,15 @@ def pdf_pages(path: Path, ocr: OCR):
             raise ValueError("Password-protected PDF")
         for page in document:
             text = page.get_text(sort=True)
-            if not any(char.isalpha() for char in text):
+            letters = sum(char.isalpha() for char in text)
+            # A scanned page can include a digital footer/title. A sparse
+            # text layer should not prevent OCR of a large raster region.
+            has_large_image = letters < 120 and any(
+                (pymupdf.Rect(image["bbox"]) & page.rect).get_area()
+                >= 0.4 * page.rect.get_area()
+                for image in page.get_image_info()
+            )
+            if letters == 0 or has_large_image:
                 scale = min(3, MAX_OCR_SIDE / max(1, page.rect.width, page.rect.height))
                 pixmap = page.get_pixmap(
                     matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csGRAY
@@ -106,7 +114,11 @@ def pdf_pages(path: Path, ocr: OCR):
                 image = Image.frombytes(
                     "L", (pixmap.width, pixmap.height), pixmap.samples
                 )
-                text = ocr.recognize(image) or text
+                recognized = ocr.recognize(image)
+                normalized_ocr = " ".join(recognized.casefold().split())
+                normalized_text = " ".join(text.casefold().split())
+                if normalized_ocr and normalized_ocr not in normalized_text:
+                    text = recognized if normalized_text in normalized_ocr else text + "\n" + recognized
             yield page.number + 1, text
 
 

@@ -1,3 +1,4 @@
+import logging
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
@@ -23,10 +24,11 @@ from .access import (
     workspace_access,
 )
 from .errors import error, not_found
-from .files import MIME_TYPES, download_name, file_writes, note_hash
+from .files import MIME_TYPES, download_name, file_key, file_writes, note_hash
 from .search import find_matches, request_indexing
 
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/workspaces/{workspace_id}")
 Name = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
@@ -91,9 +93,11 @@ def card(row: dict) -> MaterialCard:
     return MaterialCard(**row, open_url=open_url(row))
 
 
-def get_material(conn, workspace_id: UUID, material_id: UUID):
+def get_material(conn, workspace_id: UUID, material_id: UUID, *, lock=False):
+    # Imports hold the source row until its independent file copy is committed.
+    suffix = " FOR SHARE" if lock else ""
     row = conn.execute(
-        "SELECT * FROM materials WHERE workspace_id = %s AND id = %s",
+        "SELECT * FROM materials WHERE workspace_id = %s AND id = %s" + suffix,
         (workspace_id, material_id),
     ).fetchone()
     if row is None:
@@ -335,6 +339,29 @@ def rename_material(
     return card(row)
 
 
+@router.delete("/materials/{material_id}", status_code=204, dependencies=Owners)
+def delete_material(workspace_id: UUID, material_id: UUID, state: Services) -> Response:
+    with state.documents.connection() as conn:
+        row = conn.execute(
+            "DELETE FROM materials WHERE workspace_id = %s AND id = %s "
+            "RETURNING storage_key, file_type",
+            (workspace_id, material_id),
+        ).fetchone()
+        if row is None:
+            raise not_found()
+
+    # The committed row deletion revokes access and cascades to search jobs and
+    # fragments. Only the original's own blob can be removed; imports have new keys.
+    if row["storage_key"]:
+        key = file_key(workspace_id, material_id, row["file_type"])
+        if row["storage_key"] == key:
+            try:
+                (state.settings.storage_root / key).unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Could not remove deleted material file %s", material_id)
+    return Response(status_code=204)
+
+
 @router.get(
     "/materials/{material_id}/file", dependencies=Readers, response_class=FileResponse
 )
@@ -392,6 +419,7 @@ def search_workspace(
                     "page": match.page if row["file_type"] == "pdf" else None,
                     "snippet": match.snippet,
                     "open_url": open_url(row),
+                    **({"pages": match.pages[:3]} if row["file_type"] == "pdf" and match.pages else {}),
                 }
             )
     return {"items": items}
@@ -449,7 +477,7 @@ def import_materials(
             verify_subject(docs, workspace_id, body.subject_id)
             serialize_creates(docs, workspace_id)
             for item in body.items:
-                source = get_material(docs, body.source_workspace_id, item.material_id)
+                source = get_material(docs, body.source_workspace_id, item.material_id, lock=True)
                 duplicate = find_duplicate(docs, workspace_id, source)
                 if duplicate:
                     results.append(

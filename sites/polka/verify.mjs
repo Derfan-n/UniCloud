@@ -70,7 +70,7 @@ test('Две базы, PDF, импорт, дубли, переименовани
   form.set('tag_id', 'lecture')
   form.set('subject_id', subjectA.id)
   form.set('file', new Blob([readFileSync('samples/signals.pdf')]), 'test.pdf')
-  form.set('pages', JSON.stringify(['Вступление', 'Анализ сигналов']))
+  form.set('pages', JSON.stringify(['Вступление: сигналов', 'Анализ сигналов']))
   const m = await call(a + 'materials', 'a', 'POST', form, '', 201)
   await call(m.open_url, 'b', 'GET', undefined, '', 404)
   const share = await call(a + 'share-link', 'a', 'POST')
@@ -78,11 +78,13 @@ test('Две базы, PDF, импорт, дубли, переименовани
   const token = share.url.split('/').pop()
   const src = (await call('/api/share/' + token + '/accept', null, 'POST')).workspace_id
   const found = await call(a + 'search?q=сигналов', null, 'GET', undefined, token)
-  assert.equal(found.items[0].page, 2)
+  assert.equal(found.items[0].page, 1)
+  assert.deepEqual(found.items[0].pages, [1, 2])
   await call(found.items[0].open_url)
   const data = { subject_id: subjectB.id, source_workspace_id: src, items: [{ material_id: m.id }] }
   const save = async () => (await call(b + 'imports', 'b', 'POST', data, token)).items[0]
   const copy = await save()
+  await call(a + 'materials/' + m.id, 'b', 'DELETE', undefined, token, 403)
   assert.equal(copy.status, 'imported')
   assert.equal((await save()).status, 'already_exists')
   const target = b + 'materials/' + copy.material_id
@@ -91,6 +93,8 @@ test('Две базы, PDF, импорт, дубли, переименовани
   await call(a + 'share-link', 'a', 'DELETE', undefined, '', 204)
   await call(found.items[0].open_url, null, 'GET', undefined, '', 404)
   await call(b + 'imports', 'b', 'POST', data, token, 404)
+  await call(a + 'materials/' + m.id, 'a', 'DELETE', undefined, '', 204)
+  await call(a + 'materials/' + m.id, 'a', 'GET', undefined, '', 404)
   assert.deepEqual(
     Buffer.from(await (await call(target + '/file', 'b')).arrayBuffer()),
     readFileSync('samples/signals.pdf'),

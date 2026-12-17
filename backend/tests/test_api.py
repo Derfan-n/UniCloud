@@ -314,6 +314,7 @@ def test_two_accounts_guest_and_revocation(scenario):
         )
         assert browser.post(source + "/share-link").status_code == 403
         assert browser.delete(source + "/share-link").status_code == 403
+        assert browser.delete(material_url).status_code == 403
         assert (
             browser.patch(material_url, json={"title": "Запрещено"}).status_code == 403
         )
@@ -452,12 +453,11 @@ def test_import_dedupe_rename_and_independent_file(scenario):
 
     assert owner.delete(source + "/share-link").status_code == 204
     assert friend.post(destination + "/imports", json=body).status_code == 404
-    with psycopg.connect(scenario.settings.documents_database_url) as conn:
-        (key,) = conn.execute(
-            "DELETE FROM materials WHERE id = %s RETURNING storage_key",
-            (lecture["id"],),
-        ).fetchone()
-    (scenario.settings.storage_root / key).unlink()
+    key = f"{source.rsplit('/', 1)[-1]}/{lecture['id']}.pdf"
+    assert (scenario.settings.storage_root / key).is_file()
+    assert owner.delete(lecture["open_url"].removesuffix("/file")).status_code == 204
+    assert owner.get(lecture["open_url"]).status_code == 404
+    assert not (scenario.settings.storage_root / key).exists()
     assert friend.get(copy_url + "/file").content == PDF
 
 
