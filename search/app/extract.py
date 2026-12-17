@@ -1,8 +1,11 @@
 import base64
 import logging
+import re
 import subprocess
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
+from time import monotonic
 
 import httpx
 import pymupdf
@@ -23,6 +26,46 @@ class OCR:
     def __init__(self, settings: Settings):
         self.settings = settings
 
+    def local_text(self, pixels: bytes, compact: bool) -> str:
+        deadline = monotonic() + self.settings.ocr_timeout
+
+        def run(mode: str) -> str:
+            result = subprocess.run(
+                ["tesseract", "stdin", "stdout", "-l", "rus+eng", "--psm", mode],
+                input=pixels,
+                capture_output=True,
+                timeout=max(0.01, deadline - monotonic()),
+                check=True,
+            )
+            return result.stdout.decode("utf-8", errors="replace").strip()
+
+        try:
+            text = run("3")
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.warning("Local OCR unavailable: %s", type(exc).__name__)
+            return ""
+        # Automatic segmentation can split the letters of a short caption across
+        # several tiny lines. Retry compact snapshots as a single text block.
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        fragments = sum(len(line) <= 5 for line in lines)
+        if compact and (not text or (len(lines) >= 3 and fragments > len(lines) / 2)):
+            try:
+                replacement = run("6")
+            except (OSError, subprocess.SubprocessError):
+                return text
+            # Prefer a text with longer consistently Cyrillic/Latin words.
+            # Do not interpret math symbols or attempt to infer formula syntax.
+            def word_score(value: str) -> int:
+                return sum(
+                    len(word) for word in re.findall(
+                        r"(?<!\w)(?:[а-яё]{4,}|[a-z]{4,})(?!\w)", value, re.I
+                    )
+                )
+
+            if word_score(replacement) > word_score(text):
+                return replacement
+        return text
+
     def recognize(self, image: Image.Image) -> str:
         image = ImageOps.exif_transpose(image)
         image.thumbnail((MAX_OCR_SIDE, MAX_OCR_SIDE))
@@ -31,18 +74,7 @@ class OCR:
         image = Image.alpha_composite(background, image).convert("L")
         buffer = BytesIO()
         image.save(buffer, format="PNG")
-        try:
-            result = subprocess.run(
-                ["tesseract", "stdin", "stdout", "-l", "rus+eng"],
-                input=buffer.getvalue(),
-                capture_output=True,
-                timeout=self.settings.ocr_timeout,
-                check=True,
-            )
-            local_text = result.stdout.decode("utf-8", errors="replace").strip()
-        except (OSError, subprocess.SubprocessError) as exc:
-            logger.warning("Local OCR unavailable: %s", type(exc).__name__)
-            local_text = ""
+        local_text = self.local_text(buffer.getvalue(), compact=image.width >= image.height * 1.2)
         if not self.settings.yandex_api_key:
             return local_text
         # When configured, ask the handwriting model for each image. Keep the
@@ -92,6 +124,29 @@ def word_blocks(container):
                         yield from word_blocks(cell)
 
 
+@dataclass(frozen=True)
+class FragmentSource:
+    page: int | None
+    content: str
+    prose: str = ""
+
+
+def pdf_prose(page) -> str:
+    paragraphs = []
+    for *_, text, _number, kind in page.get_text("blocks", sort=True):
+        if kind != 0:
+            continue
+        block = " ".join(text.split())
+        words = re.findall(r"[^\W\d_]+", block)
+        # Keep explanatory blocks, downweight brief headlines, running headers and
+        # chart ticks. The full page is still indexed and used in the embedding.
+        if len(words) >= 5 and len(words) >= 0.75 * len(block.split()) and (
+            block.endswith((".", "!", "…")) or len(words) >= 14
+        ):
+            paragraphs.append(block)
+    return "\n".join(paragraphs)
+
+
 def pdf_pages(path: Path, ocr: OCR):
     with pymupdf.open(path) as document:
         if document.needs_pass:
@@ -106,6 +161,7 @@ def pdf_pages(path: Path, ocr: OCR):
                 >= 0.4 * page.rect.get_area()
                 for image in page.get_image_info()
             )
+            prose = ""
             if letters == 0 or has_large_image:
                 scale = min(3, MAX_OCR_SIDE / max(1, page.rect.width, page.rect.height))
                 pixmap = page.get_pixmap(
@@ -119,13 +175,15 @@ def pdf_pages(path: Path, ocr: OCR):
                 normalized_text = " ".join(text.casefold().split())
                 if normalized_ocr and normalized_ocr not in normalized_text:
                     text = recognized if normalized_text in normalized_ocr else text + "\n" + recognized
-            yield page.number + 1, text
+            else:
+                prose = pdf_prose(page)
+            yield FragmentSource(page.number + 1, text, prose)
 
 
 def extract(material: dict, storage_root: Path, ocr: OCR):
     file_type = material["file_type"]
     if file_type == "note":
-        yield None, material["note_text"]
+        yield FragmentSource(None, material["note_text"])
         return
 
     key = Path(material["storage_key"])
@@ -140,7 +198,7 @@ def extract(material: dict, storage_root: Path, ocr: OCR):
     if file_type == "pdf":
         yield from pdf_pages(path, ocr)
     elif file_type == "docx":
-        yield None, "\n".join(word_blocks(Document(path)))
+        yield FragmentSource(None, "\n".join(word_blocks(Document(path))))
     else:
         with Image.open(path) as image:
-            yield None, ocr.recognize(image)
+            yield FragmentSource(None, ocr.recognize(image))

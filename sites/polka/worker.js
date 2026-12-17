@@ -143,10 +143,50 @@ function stems(s) {
       : w,
   )
 }
+// Sites only binds D1 and R2. Small symmetric teaching vocabularies handle
+// useful paraphrases locally, without pretending to have the Docker E5 recall.
+const concepts = [
+  [
+    /фурье|спектральн[а-я]* анализ|(разлож[а-я]*|из каких|какие|состав[а-я]*).*(сигнал|колебан|волн|синусоид|частот)|сигнал.*(разлож|гармоник)/u,
+    /фурье|спектральн[а-я]* анализ|спектр[а-я]*.{0,60}(пик|составляющ|гармоник)/u,
+  ],
+  [
+    /преломл|рефракц|(луч|свет).*(границ|из воды|из воздуха|переход[а-я]* между|отклоня)/u,
+    /преломл|рефракц|закон[а-я]* снеллиус/u,
+  ],
+  [
+    /математическ[а-я]* маятник|((качан|колебан).*(нить|нити|груз))|((длин[а-я]* нит|груз).*(качан|колебан))/u,
+    /маятник|длин[а-я]* нит[а-я]*.{0,35}период/u,
+  ],
+  [
+    /производн[а-я]* произведен|(дифференцир|найти производн).*(множител|произведен)|правило лейбниц/u,
+    /производн[а-я]* произведен|правило лейбниц/u,
+  ],
+  [
+    /сортиров[а-я]* слиян|merge sort|сортиров[а-я]*.*(объедин[а-я]*|сли[вя][а-я]*).*(част|массив|списк)/u,
+    /сортиров[а-я]* слиян|merge sort/u,
+  ],
+  [
+    /теорем[а-я]* отсч[её]т|котельников|найквист|(частот[а-я]*|сколько раз).*(оцифр|дискретиз|брать отсч[её]т)/u,
+    /теорем[а-я]* отсч[её]т|котельников|найквист|частот[а-я]* дискретизац/u,
+  ],
+]
+function normalizedText(text) {
+  return text.toLowerCase().replaceAll('ё', 'е').replace(/\s+/g, ' ')
+}
+function preview(text, words) {
+  const lower = normalizedText(text)
+  const word = words.find((word) => lower.includes(word))
+  const pos = word ? Math.max(0, lower.indexOf(word) - 44) : 0
+  return (pos ? '…' : '') + text.slice(pos, pos + 190) + (pos + 190 < text.length ? '…' : '')
+}
 function lookup(rows, subjects, q, card, tags) {
-  const words = [...new Set(stems(q.slice(0, 1000)))]
+  q = normalizedText(q.slice(0, 1000))
+  const words = [...new Set(stems(q))]
   if (!words.length) return []
-  const hits = []
+  const activeConcepts = concepts.filter(([query]) => query.test(q))
+  const exact = [],
+    related = []
   for (const m of rows) {
     const subject = subjects.find((s) => s.id === m.subject_id)?.name || ''
     const meta = new Set(stems([m.title, subject, tags[m.tag_id], m.author].join(' ')))
@@ -156,15 +196,15 @@ function lookup(rows, subjects, q, card, tags) {
     let best = 0,
       snippet = null,
       page = null
-    for (const [i, t] of JSON.parse(m.pages).entries()) {
+    const pagesText = JSON.parse(m.pages)
+    for (const [i, t] of pagesText.entries()) {
       const terms = new Set(stems(t)),
         n = matches(terms)
       if (!n || !words.every((w) => meta.has(w) || terms.has(w))) continue
       if (m.file_type === 'pdf') candidates.push([i + 1, n])
       if (n > best) {
         best = n
-        const pos = Math.max(0, t.toLowerCase().indexOf(words.find((w) => terms.has(w))) - 44)
-        snippet = (pos ? '…' : '') + t.slice(pos, pos + 190) + (pos + 190 < t.length ? '…' : '')
+        snippet = preview(t, words)
         page = m.file_type === 'pdf' ? i + 1 : null
       }
     }
@@ -173,7 +213,7 @@ function lookup(rows, subjects, q, card, tags) {
         .sort((a, b) => b[1] - a[1])
         .slice(0, 3)
         .map(([num]) => num)
-      hits.push({
+      exact.push({
         ...card(m),
         material_id: m.id,
         subject,
@@ -182,9 +222,31 @@ function lookup(rows, subjects, q, card, tags) {
         score: score * 2 + best,
         ...(pages.length > 1 ? { pages } : {}),
       })
+      continue
     }
+    const semantic = (text) =>
+      activeConcepts.reduce((n, [, match]) => n + Number(match.test(normalizedText(text))), 0)
+    if (!activeConcepts.length) continue
+    const alternatives = pagesText.flatMap((text, i) => {
+      const covered = semantic(text)
+      if (!covered) return []
+      return [{
+        page: m.file_type === 'pdf' ? i + 1 : null,
+        snippet: preview(text, words),
+        score: covered * 10 + Math.min(matches(new Set(stems(text))), 9),
+      }]
+    }).sort((a, b) => b.score - a.score)
+    const pages = alternatives.map((hit) => hit.page).filter(Boolean).slice(0, 3)
+    const match = alternatives[0] || (semantic(m.title) && { page: null, snippet: null, score: 1 })
+    if (match) related.push({
+      ...card(m),
+      material_id: m.id,
+      subject,
+      ...match,
+      ...(pages.length > 1 ? { pages } : {}),
+    })
   }
-  return hits.sort((a, b) => b.score - a.score).slice(0, 30)
+  return (exact.length ? exact : related).sort((a, b) => b.score - a.score).slice(0, 30)
 }
 async function handle(req, env) {
   const url = new URL(req.url),

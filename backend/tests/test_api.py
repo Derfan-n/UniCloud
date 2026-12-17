@@ -637,3 +637,28 @@ def test_upload_validation_and_failed_search_enqueue(scenario):
     scenario.search.index_status = 202
     assert owner.patch(note["open_url"], json={"title": "Новое имя"}).status_code == 200
     assert owner.get(note["open_url"]).json()["status"] == "pending"
+
+
+def test_pdf_page_candidates_survive_the_public_search_api(scenario):
+    owner = scenario.owner
+    _, source = register(owner)
+    lecture = create(owner, source, subject(owner, source))
+    scenario.search.matches = [
+        {"material_id": lecture["id"], "page": 2, "pages": [2, 1, 3], "snippet": "Спектр"}
+    ]
+    response = owner.get(source + "/search", params={"q": "Спектр"})
+    assert response.status_code == 200
+    (hit,) = response.json()["items"]
+    assert hit["page"] == 2
+    assert hit["pages"] == [2, 1, 3]
+
+
+def test_search_rejects_invalid_candidate_page_from_the_index(scenario):
+    owner = scenario.owner
+    _, source = register(owner)
+    lecture = create(owner, source, subject(owner, source))
+    scenario.search.matches = [
+        {"material_id": lecture["id"], "page": 2, "pages": [2, 0]}
+    ]
+    response = owner.get(source + "/search", params={"q": "Спектр"})
+    assert response.status_code == 502
