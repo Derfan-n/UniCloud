@@ -274,6 +274,26 @@ async function handle(req, env) {
   const stmt = (sql, ...args) => env.DB.prepare(sql).bind(...args)
   const first = (sql, ...args) => stmt(sql, ...args).first()
   const all = async (sql, ...args) => (await stmt(sql, ...args).all()).results
+  // R2 is outside D1 transactions. Keep failed deletes for the next material
+  // change and always process the current upload first.
+  async function cleanUploads(current) {
+    try {
+      const pending = await all(
+        'SELECT object_key FROM pending_file_deletes ORDER BY (object_key=?) DESC, rowid LIMIT 5',
+        current,
+      )
+      for (const { object_key: key } of pending) {
+        try {
+          await env.BUCKET.delete(key)
+          await stmt('DELETE FROM pending_file_deletes WHERE object_key=?', key).run()
+        } catch {
+          console.warn('File cleanup deferred')
+        }
+      }
+    } catch {
+      console.warn('File cleanup queue unavailable')
+    }
+  }
   const token = req.headers.get('x-polka-share') || url.searchParams.get('access') || ''
   const allowed = async (ws) =>
     ws === 'demo' ||
@@ -393,9 +413,24 @@ async function handle(req, env) {
         : await first('SELECT * FROM materials WHERE workspace=? AND id=?', ws, id)
     if (!m) fail()
     if (method === 'DELETE' && !file) {
-      // Imports may reference the same immutable R2 object. Delete the material
-      // row but retain the blob until a reference-aware cleanup can collect it.
-      await stmt('DELETE FROM materials WHERE workspace=? AND id=?', ws, id).run()
+      const remove = stmt('DELETE FROM materials WHERE workspace=? AND id=?', ws, id)
+      const key = m.object_key
+      if (key?.startsWith('uploads/')) {
+        // Imports check their source in the same transaction as the copy. Once
+        // the last reference is gone, no new copy can acquire this upload key.
+        await env.DB.batch([
+          remove,
+          stmt(
+            'INSERT OR IGNORE INTO pending_file_deletes(object_key) SELECT ? ' +
+              'WHERE NOT EXISTS (SELECT 1 FROM materials WHERE object_key=?)',
+            key,
+            key,
+          ),
+        ])
+      } else {
+        await remove.run()
+      }
+      await cleanUploads(key)
       return new Response(null, { status: 204 })
     }
     if (method === 'PATCH' && !file) {
@@ -484,6 +519,7 @@ async function handle(req, env) {
       m.pages = JSON.stringify([m.note_text])
     }
     await insert(m).run()
+    await cleanUploads(null)
     return json(card(m), 201)
   }
   if (op === 'imports' && method === 'POST') {

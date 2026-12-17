@@ -6,6 +6,7 @@ import worker from './dist/server/index.js'
 const db = new DatabaseSync(':memory:')
 db.exec(readFileSync('drizzle/0000_library.sql', 'utf8'))
 db.exec(readFileSync('drizzle/0001_workspace_tags.sql', 'utf8'))
+db.exec(readFileSync('drizzle/0002_file_cleanup.sql', 'utf8'))
 const objects = new Map()
 const env = {
   DB: {
@@ -28,7 +29,14 @@ const env = {
       return results
     },
   },
-  BUCKET: { put: (k, v) => objects.set(k, v), get: (k) => ({ body: objects.get(k) }) },
+  BUCKET: {
+    put: (k, v) => objects.set(k, v),
+    get: (k) => ({ body: objects.get(k) }),
+    delete: (k) => {
+      assert.match(k, /^uploads\//)
+      objects.delete(k)
+    },
+  },
 }
 const origin = 'https://example.test'
 async function call(path, user, method = 'GET', body, token = '', status = 200) {
@@ -99,6 +107,8 @@ test('Две базы, PDF, импорт, дубли, переименовани
     Buffer.from(await (await call(target + '/file', 'b')).arrayBuffer()),
     readFileSync('samples/signals.pdf'),
   )
+  const key = db.prepare('SELECT object_key FROM materials WHERE id=?').get(copy.material_id).object_key
+  assert.ok(objects.has(key))
   const demos = {
     subject_id: subjectB.id,
     source_workspace_id: 'demo',
@@ -108,6 +118,50 @@ test('Две базы, PDF, импорт, дубли, переименовани
     (await call(b + 'imports', 'b', 'POST', demos)).items.map((m) => m.status),
     ['already_exists', 'imported'],
   )
+  await call(target, 'b', 'DELETE', undefined, '', 204)
+  assert.equal(objects.has(key), false, 'Последняя копия должна удалять файл из R2')
+  await call(target + '/file', 'b', 'GET', undefined, '', 404)
+})
+
+test('Сбой R2 сохраняет задание до следующей записи, примеры и заметки не удаляют файлы', async () => {
+  const user = 'retry'
+  const own = base + (await call('/api/me', user)).workspace_id + '/'
+  const { id } = await call(own + 'subjects', user, 'POST', { name: 'Физика' }, '', 201)
+  const form = new FormData()
+  form.set('title', 'Файл')
+  form.set('tag_id', 'lecture')
+  form.set('subject_id', id)
+  form.set('file', new Blob([readFileSync('samples/signals.pdf')]), 'test.pdf')
+  const m = await call(own + 'materials', user, 'POST', form, '', 201)
+  const key = db.prepare('SELECT object_key FROM materials WHERE id=?').get(m.id).object_key
+  const queue = () => db.prepare('SELECT object_key FROM pending_file_deletes').all().map(r => r.object_key)
+  const remove = env.BUCKET.delete
+  const attempts = []
+  try {
+    env.BUCKET.delete = (k) => {
+      attempts.push(k)
+      if (attempts.length === 1) throw Error('R2 offline')
+      remove(k)
+    }
+    await call(own + 'materials/' + m.id, user, 'DELETE', undefined, '', 204)
+    assert.deepEqual(queue(), [key])
+    assert.ok(objects.has(key))
+    form.delete('file')
+    form.set('note_text', 'Конспект')
+    const note = await call(own + 'materials', user, 'POST', form, '', 201)
+    assert.deepEqual(queue(), [])
+    assert.equal(objects.has(key), false)
+    await call(own + 'materials/' + note.id, user, 'DELETE', undefined, '', 204)
+    const demo = await call(own + 'imports', user, 'POST', {
+      subject_id: id, source_workspace_id: 'demo', items: [{ material_id: 'signals' }],
+    })
+    await call(own + 'materials/' + demo.items[0].material_id, user, 'DELETE', undefined, '', 204)
+    await call(base + 'demo/materials/signals/file')
+    assert.deepEqual(attempts, [key, key])
+    assert.deepEqual(queue(), [])
+  } finally {
+    env.BUCKET.delete = remove
+  }
 })
 
 test('Личные теги доступны по ссылке только для чтения и переносятся при импорте', async () => {
