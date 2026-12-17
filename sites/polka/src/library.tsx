@@ -20,6 +20,7 @@ import {
   Search,
   Star,
   Tag,
+  Trash2,
   X,
   BookmarkPlus,
   ArrowLeft,
@@ -53,6 +54,7 @@ type Dialog =
   | 'import'
   | 'add'
   | 'rename'
+  | 'delete'
   | 'subject'
   | 'tag'
   | 'share'
@@ -121,7 +123,7 @@ export function Library({ user, id }: Props) {
   const [recent, setRecent] = useIds('polka/recent/' + id)
   const [notice, notify] = useState('')
   const [revision, reload] = useState(0)
-  const { busy, error, setError } = useTask()
+  const { busy, run, error, setError } = useTask()
   const guest = !data?.info.can_edit
   const materials = data?.materials || []
   const pending = materials.some((m) => m.status === 'pending')
@@ -658,6 +660,7 @@ export function Library({ user, id }: Props) {
           id={current?.id || deepLink!}
           title={current?.title || 'Материал'}
           page={current?.page}
+          pages={current?.pages}
           client={client}
           close={close}
         />
@@ -690,10 +693,16 @@ export function Library({ user, id }: Props) {
                 Сохранить к себе
               </button>
             ) : (
-              <button onClick={() => show('rename')}>
-                <Pencil />
-                Переименовать
-              </button>
+              <>
+                <button onClick={() => show('rename')}>
+                  <Pencil />
+                  Переименовать
+                </button>
+                <button onClick={() => show('delete')}>
+                  <Trash2 />
+                  Удалить материал
+                </button>
+              </>
             )}
           </div>
         </Modal>
@@ -754,6 +763,31 @@ export function Library({ user, id }: Props) {
                 notify('Материал добавлен')
               }}
             />
+          )}
+          {dialog === 'delete' && current && (
+            <Modal title="Удалить материал?" close={close} busy={busy}>
+              <p>«{current.title}» исчезнет из вашей базы. Сохранённые друзьями копии останутся.</p>
+              <Alert>{error}</Alert>
+              <div className="actions">
+                <button disabled={busy} onClick={close}>
+                  Отмена
+                </button>
+                <button
+                  className="primary"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => {
+                      await client.remove(current.id)
+                      close()
+                      refresh()
+                      notify('Материал удалён')
+                    })
+                  }
+                >
+                  Удалить
+                </button>
+              </div>
+            </Modal>
           )}
           {dialog === 'rename' && current && (
             <NameForm

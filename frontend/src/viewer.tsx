@@ -4,7 +4,7 @@ import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { type Client, type Material, message } from './api'
 import { Alert, Loading, Modal } from './common'
 
-function Pdf({ url, start }: { url: string; start: number }) {
+function Pdf({ url, start, pages }: { url: string; start: number; pages?: number[] }) {
   const [doc, setDoc] = useState<PDFDocumentProxy>()
   const [page, setPage] = useState(start)
   const [zoom, setZoom] = useState(1)
@@ -76,6 +76,18 @@ function Pdf({ url, start }: { url: string; start: number }) {
   }, [doc, page, zoom])
   return (
     <>
+      {doc && pages && pages.filter((n) => n <= doc.numPages).length > 1 && (
+        <div className="pdfControls" aria-label="Подходящие страницы">
+          <span>Подходящие страницы:</span>
+          {pages
+            .filter((n) => n <= doc.numPages)
+            .map((n) => (
+              <button key={n} aria-pressed={page === n} onClick={() => setPage(n)}>
+                Стр. {n}
+              </button>
+            ))}
+        </div>
+      )}
       <div className="pdfControls">
         <button
           className="icon"
@@ -121,8 +133,15 @@ function Pdf({ url, start }: { url: string; start: number }) {
     </>
   )
 }
-type Props = { client: Client; id: string; page?: number | null; title: string; close: () => void }
-export function Viewer({ client, id, page, title, close }: Props) {
+type Props = {
+  client: Client
+  id: string
+  page?: number | null
+  pages?: number[]
+  title: string
+  close: () => void
+}
+export function Viewer({ client, id, page, pages, title, close }: Props) {
   const [item, setItem] = useState<Material>()
   const [error, setError] = useState('')
   useEffect(() => {
@@ -147,7 +166,7 @@ export function Viewer({ client, id, page, title, close }: Props) {
           ) : (
             <>
               {item.file_type === 'pdf' ? (
-                <Pdf url={item.open_url} start={page || 1} />
+                <Pdf url={item.open_url} start={page || 1} pages={pages} />
               ) : item.file_type === 'docx' ? (
                 <div className="empty">
                   <FileText size={42} />

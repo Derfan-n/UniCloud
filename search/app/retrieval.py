@@ -7,8 +7,8 @@ from .embeddings import E5
 RESULT_LIMIT = 30
 SNIPPET_LENGTH = 220
 
-# Rank per material in each channel before fusion. A long document with many
-# relevant chunks should occupy one result slot, and only the best chunk is shown.
+# Fuse ranks per material so a long document still occupies only one result.
+# Keep ranked page alternatives without letting one document fill the results.
 SEARCH_SQL = """
     WITH query_terms AS (
         SELECT websearch_to_tsquery('search_index.study', search_index.normalize(%(query)s)) AS terms,
@@ -51,15 +51,35 @@ SEARCH_SQL = """
         ORDER BY material_id, distance, ordinal
     ), semantic AS (
         SELECT *, row_number() OVER (ORDER BY distance, material_id) AS rank FROM vector_best
+    ), top_results AS (
+        SELECT coalesce(l.material_id, s.material_id) AS material_id,
+               CASE WHEN l.material_id IS NOT NULL THEN l.page ELSE s.page END AS page,
+               CASE WHEN l.material_id IS NOT NULL THEN l.content ELSE s.content END AS content,
+               row_number() OVER (
+                   ORDER BY coalesce(2.0 / (20 + l.rank), 0) +
+                            coalesce(1.0 / (20 + s.rank), 0) DESC,
+                            coalesce(l.rank, s.rank), coalesce(l.material_id, s.material_id)
+               ) AS result_rank
+        FROM lexical AS l FULL OUTER JOIN semantic AS s USING (material_id)
+        WHERE l.material_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM lexical WHERE by_author)
+        ORDER BY result_rank LIMIT %(limit)s
     )
-    SELECT coalesce(l.material_id, s.material_id) AS material_id,
-           CASE WHEN l.material_id IS NOT NULL THEN l.page ELSE s.page END AS page,
-           CASE WHEN l.material_id IS NOT NULL THEN l.content ELSE s.content END AS content
-    FROM lexical AS l FULL OUTER JOIN semantic AS s USING (material_id)
-    WHERE l.material_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM lexical WHERE by_author)
-    ORDER BY coalesce(2.0 / (20 + l.rank), 0) + coalesce(1.0 / (20 + s.rank), 0) DESC,
-             coalesce(l.rank, s.rank), material_id
-    LIMIT %(limit)s
+    SELECT r.*, candidates.pages
+    FROM top_results AS r
+    LEFT JOIN LATERAL (
+        SELECT json_agg(q ORDER BY q.distance, q.page) AS pages
+        FROM (
+            SELECT * FROM (
+                SELECT DISTINCT ON (v.page) v.page, v.distance
+                FROM vector_hits AS v
+                WHERE v.material_id = r.material_id AND v.page IS NOT NULL
+                  AND v.distance <= 1 - %(min_similarity)s
+                ORDER BY v.page, v.distance, v.ordinal
+            ) AS per_page
+            ORDER BY distance, page LIMIT 3
+        ) AS q
+    ) AS candidates ON r.page IS NOT NULL
+    ORDER BY r.result_rank
     """
 
 
@@ -106,11 +126,17 @@ def search(pool, model: E5, workspace_id: UUID, query: str, min_similarity: floa
                 "limit": RESULT_LIMIT,
             },
         ).fetchall()
-    return [
-        {
+    results = []
+    for row in rows:
+        page = row["page"]
+        hit = {
             "material_id": row["material_id"],
-            "page": row["page"],
+            "page": page,
             "snippet": snippet(row["content"], query),
         }
-        for row in rows
-    ]
+        if page is not None:
+            pages = list(dict.fromkeys([page, *(p["page"] for p in row["pages"] or [])]))[:3]
+            if len(pages) > 1:
+                hit["pages"] = pages
+        results.append(hit)
+    return results

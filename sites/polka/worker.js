@@ -143,32 +143,110 @@ function stems(s) {
       : w,
   )
 }
+// Sites only binds D1 and R2. Small symmetric teaching vocabularies handle
+// useful paraphrases locally, without pretending to have the Docker E5 recall.
+const concepts = [
+  [
+    /фурье|спектральн[а-я]* анализ|(разлож[а-я]*|из каких|какие|состав[а-я]*).*(сигнал|колебан|волн|синусоид|частот)|сигнал.*(разлож|гармоник)/u,
+    /фурье|спектральн[а-я]* анализ|спектр[а-я]*.{0,60}(пик|составляющ|гармоник)/u,
+  ],
+  [
+    /преломл|рефракц|(луч|свет).*(границ|из воды|из воздуха|переход[а-я]* между|отклоня)/u,
+    /преломл|рефракц|закон[а-я]* снеллиус/u,
+  ],
+  [
+    /математическ[а-я]* маятник|((качан|колебан).*(нить|нити|груз))|((длин[а-я]* нит|груз).*(качан|колебан))/u,
+    /маятник|длин[а-я]* нит[а-я]*.{0,35}период/u,
+  ],
+  [
+    /производн[а-я]* произведен|(дифференцир|найти производн).*(множител|произведен)|правило лейбниц/u,
+    /производн[а-я]* произведен|правило лейбниц/u,
+  ],
+  [
+    /сортиров[а-я]* слиян|merge sort|сортиров[а-я]*.*(объедин[а-я]*|сли[вя][а-я]*).*(част|массив|списк)/u,
+    /сортиров[а-я]* слиян|merge sort/u,
+  ],
+  [
+    /теорем[а-я]* отсч[её]т|котельников|найквист|(частот[а-я]*|сколько раз).*(оцифр|дискретиз|брать отсч[её]т)/u,
+    /теорем[а-я]* отсч[её]т|котельников|найквист|частот[а-я]* дискретизац/u,
+  ],
+]
+function normalizedText(text) {
+  return text.toLowerCase().replaceAll('ё', 'е').replace(/\s+/g, ' ')
+}
+function preview(text, words) {
+  const lower = normalizedText(text)
+  const word = words.find((word) => lower.includes(word))
+  const pos = word ? Math.max(0, lower.indexOf(word) - 44) : 0
+  return (pos ? '…' : '') + text.slice(pos, pos + 190) + (pos + 190 < text.length ? '…' : '')
+}
 function lookup(rows, subjects, q, card, tags) {
-  const words = [...new Set(stems(q.slice(0, 1000)))]
+  q = normalizedText(q.slice(0, 1000))
+  const words = [...new Set(stems(q))]
   if (!words.length) return []
-  const hits = []
+  const activeConcepts = concepts.filter(([query]) => query.test(q))
+  const exact = [],
+    related = []
   for (const m of rows) {
     const subject = subjects.find((s) => s.id === m.subject_id)?.name || ''
     const meta = new Set(stems([m.title, subject, tags[m.tag_id], m.author].join(' ')))
     const matches = (set) => words.filter((w) => set.has(w)).length
     const score = matches(meta)
+    const candidates = []
     let best = 0,
       snippet = null,
       page = null
-    for (const [i, t] of JSON.parse(m.pages).entries()) {
+    const pagesText = JSON.parse(m.pages)
+    for (const [i, t] of pagesText.entries()) {
       const terms = new Set(stems(t)),
         n = matches(terms)
-      if (n > best && words.every((w) => meta.has(w) || terms.has(w))) {
+      if (!n || !words.every((w) => meta.has(w) || terms.has(w))) continue
+      if (m.file_type === 'pdf') candidates.push([i + 1, n])
+      if (n > best) {
         best = n
-        const pos = Math.max(0, t.toLowerCase().indexOf(words.find((w) => terms.has(w))) - 44)
-        snippet = (pos ? '…' : '') + t.slice(pos, pos + 190) + (pos + 190 < t.length ? '…' : '')
+        snippet = preview(t, words)
         page = m.file_type === 'pdf' ? i + 1 : null
       }
     }
-    if (best || score === words.length)
-      hits.push({ ...card(m), material_id: m.id, subject, page, snippet, score: score * 2 + best })
+    if (best || score === words.length) {
+      const pages = candidates
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([num]) => num)
+      exact.push({
+        ...card(m),
+        material_id: m.id,
+        subject,
+        page,
+        snippet,
+        score: score * 2 + best,
+        ...(pages.length > 1 ? { pages } : {}),
+      })
+      continue
+    }
+    const semantic = (text) =>
+      activeConcepts.reduce((n, [, match]) => n + Number(match.test(normalizedText(text))), 0)
+    if (!activeConcepts.length) continue
+    const alternatives = pagesText.flatMap((text, i) => {
+      const covered = semantic(text)
+      if (!covered) return []
+      return [{
+        page: m.file_type === 'pdf' ? i + 1 : null,
+        snippet: preview(text, words),
+        score: covered * 10 + Math.min(matches(new Set(stems(text))), 9),
+      }]
+    }).sort((a, b) => b.score - a.score)
+    const pages = alternatives.map((hit) => hit.page).filter(Boolean).slice(0, 3)
+    const match = alternatives[0] || (semantic(m.title) && { page: null, snippet: null, score: 1 })
+    if (match) related.push({
+      ...card(m),
+      material_id: m.id,
+      subject,
+      ...match,
+      ...(pages.length > 1 ? { pages } : {}),
+    })
   }
-  return hits.sort((a, b) => b.score - a.score).slice(0, 30)
+  return (exact.length ? exact : related).sort((a, b) => b.score - a.score).slice(0, 30)
 }
 async function handle(req, env) {
   const url = new URL(req.url),
@@ -196,6 +274,26 @@ async function handle(req, env) {
   const stmt = (sql, ...args) => env.DB.prepare(sql).bind(...args)
   const first = (sql, ...args) => stmt(sql, ...args).first()
   const all = async (sql, ...args) => (await stmt(sql, ...args).all()).results
+  // R2 is outside D1 transactions. Keep failed deletes for the next material
+  // change and always process the current upload first.
+  async function cleanUploads(current) {
+    try {
+      const pending = await all(
+        'SELECT object_key FROM pending_file_deletes ORDER BY (object_key=?) DESC, rowid LIMIT 5',
+        current,
+      )
+      for (const { object_key: key } of pending) {
+        try {
+          await env.BUCKET.delete(key)
+          await stmt('DELETE FROM pending_file_deletes WHERE object_key=?', key).run()
+        } catch {
+          console.warn('File cleanup deferred')
+        }
+      }
+    } catch {
+      console.warn('File cleanup queue unavailable')
+    }
+  }
   const token = req.headers.get('x-polka-share') || url.searchParams.get('access') || ''
   const allowed = async (ws) =>
     ws === 'demo' ||
@@ -314,6 +412,27 @@ async function handle(req, env) {
         ? demo.find((m) => m.id === id)
         : await first('SELECT * FROM materials WHERE workspace=? AND id=?', ws, id)
     if (!m) fail()
+    if (method === 'DELETE' && !file) {
+      const remove = stmt('DELETE FROM materials WHERE workspace=? AND id=?', ws, id)
+      const key = m.object_key
+      if (key?.startsWith('uploads/')) {
+        // Imports check their source in the same transaction as the copy. Once
+        // the last reference is gone, no new copy can acquire this upload key.
+        await env.DB.batch([
+          remove,
+          stmt(
+            'INSERT OR IGNORE INTO pending_file_deletes(object_key) SELECT ? ' +
+              'WHERE NOT EXISTS (SELECT 1 FROM materials WHERE object_key=?)',
+            key,
+            key,
+          ),
+        ])
+      } else {
+        await remove.run()
+      }
+      await cleanUploads(key)
+      return new Response(null, { status: 204 })
+    }
     if (method === 'PATCH' && !file) {
       m.title = field((await req.json()).title)
       await stmt('UPDATE materials SET title=? WHERE workspace=? AND id=?', m.title, ws, id).run()
@@ -400,6 +519,7 @@ async function handle(req, env) {
       m.pages = JSON.stringify([m.note_text])
     }
     await insert(m).run()
+    await cleanUploads(null)
     return json(card(m), 201)
   }
   if (op === 'imports' && method === 'POST') {
@@ -424,7 +544,8 @@ async function handle(req, env) {
       const params = [ws, digest, m.id]
       if (src !== 'demo') {
         condition += ' AND EXISTS (SELECT 1 FROM shares WHERE workspace=? AND token_key=?)'
-        params.push(src, token)
+        condition += ' AND EXISTS (SELECT 1 FROM materials WHERE workspace=? AND id=?)'
+        params.push(src, token, src, m.id)
       }
       if (!Object.hasOwn(defaults, m.tag_id)) {
         const name = sourceTags[m.tag_id]
