@@ -72,8 +72,9 @@ def start_session(
 def account_workspace(conn, request: Request):
     return conn.execute(
         """
-        SELECT w.id, w.name, w.owner_id
+        SELECT w.id, w.name, w.owner_id, a.email
         FROM account_sessions AS s JOIN workspaces AS w ON w.owner_id = s.account_id
+        JOIN accounts AS a ON a.id = s.account_id
         WHERE s.token_hash = %s AND s.expires_at > now()
         """,
         (cookie_hash(request, ACCOUNT_COOKIE),),
@@ -151,8 +152,8 @@ def owner_access(workspace: Annotated[dict, Depends(workspace_access)]) -> None:
         raise error(403, "read_only", "Ссылка даёт доступ только для чтения")
 
 
-def account_card(user_id: UUID, workspace_id: UUID) -> dict:
-    return {"user_id": user_id, "workspace_id": workspace_id}
+def account_card(user_id: UUID, workspace_id: UUID, email: str) -> dict:
+    return {"user_id": user_id, "workspace_id": workspace_id, "email": email}
 
 
 @router.post("/auth/register", status_code=201)
@@ -182,7 +183,7 @@ def register(body: Credentials, request: Request, response: Response, state: Ser
             (cookie_hash(request, ACCOUNT_COOKIE),),
         )
         start_session(conn, response, state, user_id)
-    return account_card(user_id, workspace_id)
+    return account_card(user_id, workspace_id, email)
 
 
 @router.post("/auth/login")
@@ -190,7 +191,7 @@ def login(body: Credentials, request: Request, response: Response, state: Servic
     with state.users.connection() as conn:
         account = conn.execute(
             """
-            SELECT a.id, a.password_hash, w.id AS workspace_id
+            SELECT a.id, a.email, a.password_hash, w.id AS workspace_id
             FROM accounts AS a JOIN workspaces AS w ON w.owner_id = a.id
             WHERE a.email = %s
             """,
@@ -207,7 +208,7 @@ def login(body: Credentials, request: Request, response: Response, state: Servic
             (cookie_hash(request, ACCOUNT_COOKIE),),
         )
         start_session(conn, response, state, account["id"])
-    return account_card(account["id"], account["workspace_id"])
+    return account_card(account["id"], account["workspace_id"], account["email"])
 
 
 @router.post("/auth/logout", status_code=204)
@@ -237,7 +238,7 @@ def me(request: Request, state: Services):
         workspace = account_workspace(conn, request)
     if workspace is None:
         raise error(401, "authentication_required", "Войдите в аккаунт")
-    return account_card(workspace["owner_id"], workspace["id"])
+    return account_card(workspace["owner_id"], workspace["id"], workspace["email"])
 
 
 @router.get("/workspaces/{workspace_id}")

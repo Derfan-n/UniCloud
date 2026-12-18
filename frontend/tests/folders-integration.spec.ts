@@ -80,7 +80,9 @@ test('Docker: принятая подсказка исключает скрыт�
   page,
 }) => {
   await owner(page)
+  await newFolder(page, 'Черновики')
   for (const name of ['Методичка ЛР4', 'Отчёт ЛР4', 'Отдельная заметка']) await add(page, name)
+  await page.getByLabel('Папка', { exact: true }).selectOption('unfiled')
   await button(page, 'Выбрать для перемещения Методичка ЛР4').click()
   await button(page, 'Посмотреть').click()
   await button(page, 'Создать и переместить').click()

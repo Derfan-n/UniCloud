@@ -4,3 +4,5 @@ psycopg[binary]==3.2.13
 psycopg-pool==3.2.8
 python-multipart==0.0.22
 uvicorn==0.40.0
+
+PyJWT[crypto]==2.12.1

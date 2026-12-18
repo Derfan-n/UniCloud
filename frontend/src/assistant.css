@@ -1,27 +1,7 @@
-dialog.assistantModal { width: min(1120px, 96vw); max-height: 94dvh; padding: 0; overflow: hidden; }
-.assistantModal .dialogBody { padding: 20px; }
-.assistantModal .dialogTitle { margin: 0 0 14px; }
-.assistantLayout { display: grid; grid-template-columns: minmax(210px, 270px) minmax(0, 1fr); height: min(72dvh, 740px); border: 1px solid var(--line); border-radius: 17px; overflow: hidden; }
-.assistantSide { position: static; height: auto; overflow: auto; padding: 16px; background: #f7f6f2; gap: 16px; border-right: 1px solid var(--line); }
-.assistantIdentity { display: flex; align-items: center; gap: 10px; }
-.assistantIdentity h3 { font-size: 15px; line-height: 1.3; }
-.assistantIdentity p { font-size: 12px; }
 .assistantIcon { width: 43px; height: 43px; flex: none; display: grid; place-items: center; border-radius: 13px; color: #fff; background: #d9421d; box-shadow: 0 4px 10px #d9421d20; }
 .assistantIcon svg { width: 24px; height: 24px; }
-.assistantSide h4 { margin: 0 0 9px; font-size: 13px; font-weight: 650; color: #54534e; }
-.contextCard { background: white; border: 1px solid var(--line); padding: 12px; border-radius: 12px; }
-.contextCounts { display: flex; gap: 12px; font-size: 11px; }
-.contextCounts strong { display: block; font-size: 22px; color: var(--ink); }
-.contextCard p { margin-top: 9px; font-size: 12px; }
-.skillMenu { display: grid; gap: 4px; }
-.skillMenu button { justify-content: flex-start; text-align: left; min-height: 36px; padding: 7px 8px; font-size: 13px; }
-.skillMenu button:hover, .skillMenu button.chosen { background: #fbe1d8; color: var(--red); }
-.connectionToggle { margin-top: auto; width: 100%; }
-.assistantChat { display: grid; grid-template-rows: auto minmax(0,1fr) auto auto; overflow: hidden; background: #fff; }
 .assistantHeader { display: flex; justify-content: space-between; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); padding: 7px 15px; color: var(--muted); font-size: 13px; }
 .assistantHeader span { display: flex; align-items: center; gap: 7px; }
-.assistantHeader i { width: 8px; height: 8px; background: #9c9b96; border-radius: 50%; }
-.assistantHeader i.connected { background: #2b8e63; }
 .assistantMessages { overflow-y: auto; overscroll-behavior: contain; padding: 18px; display: flex; flex-direction: column; gap: 14px; }
 .aiConnection { padding: 15px; background: #faf9f6; border: 1px solid var(--line); border-radius: 13px; gap: 10px; }
 .aiConnection h3 { font-size: 16px; }
@@ -33,10 +13,11 @@ dialog.assistantModal { width: min(1120px, 96vw); max-height: 94dvh; padding: 0;
 .assistantWelcome .assistantIcon { margin: 0 auto 13px; }
 .assistantWelcome h2 { font-size: 24px; }
 .assistantWelcome p { margin: 8px auto 16px; max-width: 470px; font-size: 14px; }
-.quickSkills { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.quickSkills { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .quickSkills button { min-height: 49px; justify-content: flex-start; text-align: left; padding: 9px 12px; background: #f9f8f5; border: 1px solid var(--line); font-size: 13px; }
 .quickSkills button:hover { border-color: #e68e79; background: #fff1eb; }
-.quickSkills svg { color: var(--coral); }
+.quickSkills svg { color: var(--coral); flex-shrink: 0; }
+.quickSkills button { min-width: 0; white-space: normal; }
 .studyMessage { border-radius: 13px; padding: 12px 14px; max-width: 100%; overflow-wrap: anywhere; min-width: 0; }
 .studyMessage.user { background: #fce8e0; align-self: flex-end; max-width: 88%; }
 .studyMessage.assistant { background: #f7f7f3; align-self: stretch; }
@@ -60,48 +41,108 @@ dialog.assistantModal { width: min(1120px, 96vw); max-height: 94dvh; padding: 0;
 .chartLegend i { width: 10px; height: 10px; border-radius: 3px; }
 .assessment { margin-top: 12px; padding: 10px; border-radius: 9px; background: white; }
 .assessment p { font-size: 12px; }
-.assessment progress, .aiGrades progress { display: block; accent-color: #22816c; width: 100%; height: 8px; margin: 7px 0; }
-.aiGrades > div { margin: 8px 0; }
-.aiGrades span { display: flex; justify-content: space-between; gap: 6px; font-size: 12px; }
+.assessment progress { display: block; accent-color: #22816c; width: 100%; height: 8px; margin: 7px 0; }
 .aiThinking { color: var(--muted); display: flex; gap: 10px; align-items: center; }
 .aiPulse { width: 9px; height: 9px; border-radius: 50%; background: var(--coral); animation: aiPulse 1s infinite alternate; }
 @keyframes aiPulse { to { opacity: .25; } }
-.aiOpen { color: #ab3519; background: #ffede6; border-color: #efb4a1; }
-@media (max-width: 760px) {
-  .assistantModal .dialogBody { padding: 11px; }
-  .assistantLayout { grid-template-columns: 1fr; grid-template-rows: auto minmax(0,1fr); height: 78dvh; }
-  .assistantSide { display: flex; flex-flow: row wrap; gap: 7px; padding: 8px; border-right: 0; border-bottom: 1px solid var(--line); }
-  .assistantIdentity, .contextCard, .aiGrades, .skillMenu h4 { display: none; }
-  .skillMenu { display: flex; overflow: auto; gap: 3px; width: 100%; }
-  .skillMenu button { flex: none; white-space: nowrap; font-size: 11px; }
-  .connectionToggle { min-height: 31px; font-size: 12px; width: auto; }
-  .assistantMessages { padding: 10px; }
-  .quickSkills button { padding: 8px; font-size: 11px; }
-  .assistantInput { padding: 8px; }
+@media (prefers-reduced-motion: reduce) {
+  .aiPulse { animation: none; }
 }
-.mobileContext { display: none; }
-@media (max-width: 760px) {
-  .assistantIdentity { display: flex; flex: 1 1 100%; gap: 7px; }
-  .assistantIdentity .assistantIcon { width: 30px; height: 30px; border-radius: 9px; }
-  .assistantIdentity .assistantIcon svg { width: 18px; height: 18px; }
-  .assistantIdentity h3 { font-size: 13px; }
-  .assistantIdentity p { display: none; }
-  .mobileContext { display: block; font-size: 11px; }
-  .assistantWelcome { margin: 0; }
+.aiOpen { color: #ab3519; background: #ffede6; border-color: #efb4a1; }
+.studyHeaderSpace { flex: 1; }
+.studyShell {
+  height: 100dvh;
+  overflow: hidden;
+}
+.studyShell .workspace {
+  height: 100%;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  padding-bottom: max(10px, env(safe-area-inset-bottom));
+}
+.studyShell .workspace > header { height: 64px; padding-top: 0; flex-wrap: nowrap; gap: 12px; }
+.studyShell .studyPage {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  gap: 10px;
+  min-height: 0;
+  width: 100%;
+  max-width: 1040px;
+  margin-inline: auto;
+  padding-top: 0;
+}
+.studyPage h1 { font-size: clamp(24px, 3vw, 32px); line-height: 1.15; }
+.studyContext, .studyContextActions, .studyContextTitle {
+  display: flex; align-items: center; gap: 10px;
+}
+.studyContext { justify-content: space-between; flex-wrap: wrap; }
+.studyContext { justify-content: space-between; flex-wrap: wrap; }
+.studyTop p { margin-top: 6px; }
+.studyContext {
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: white;
+}
+.studyContextTitle { min-width: 0; overflow-wrap: anywhere; }
+.studyContextTitle small { display: block; }
+.studyContextTitle > svg, .studyContextTitle > button { flex-shrink: 0; }
+.studyContextActions { flex-wrap: wrap; }
+.studyContextActions button { min-height: 38px; }
+.studyChatPanel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: white;
+  overflow: hidden;
+}
+.studyChatPanel .assistantMessages { flex: 1; min-height: 0; }
+.studyChatPanel .assistantWelcome { width: min(100%, 630px); margin: auto; }
+.studyChatPanel .assistantWelcome h2 { margin: 8px 0; }
+.studyChatPanel .assistantInput { min-width: 0; flex: none; }
+.studyChatPanel .assistantHeader, .studyChatPanel .assistantFoot { flex: none; }
+.assistantFoot button { font-size: 13px; min-height: 24px; }
+.studyChatPanel .quickSkills .chosen { border-color: #e68e79; background: #fff1eb; }
+.studySourceList { display: grid; gap: 6px; max-height: min(54dvh, 420px); overflow: auto; padding: 2px; }
+.studySourceList .studySourceOption {
+  width: 100%; min-height: 44px; height: auto; padding: 8px 12px;
+  text-align: left; justify-content: flex-start; gap: 10px; white-space: normal;
+}
+.studySourceOption svg { flex: none; }
+.studySourceOption span { display: block; min-width: 0; overflow-wrap: anywhere; line-height: 1.35; }
+.studySourceOption small { display: block; margin-top: 3px; }
+.studySearchStatus { font-size: 13px; padding: 4px; }
+.studyPickerSearch { position: relative; }
+.studyPickerSearch > svg { position: absolute; top: 19px; left: 12px; color: var(--muted); }
+.stack .studyPickerSearch input { padding-left: 37px; }
+.aiModel { display: grid; gap: 6px; min-width: 0; font-size: 13px; font-weight: 600; }
+.aiModelField { position: relative; min-width: 0; }
+.aiModelField > svg { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+.aiConnection .aiModelField select { appearance: none; margin: 0; padding-right: 36px; border-color: var(--line); }
+.accountIdentity { display: grid; justify-items: center; gap: 8px; padding: 0 0 8px; overflow-wrap: anywhere; }
+.accountAvatar { display: grid; place-items: center; width: 44px; height: 44px; background: #ffd374; border-radius: 50%; }
+.accountIdentity .accountAvatar { height: 56px; width: 56px; }
+@media (max-width: 440px) {
+  .studyShell .workspace > header { gap: 6px; height: 56px; }
+  .studyHeaderSpace { display: none; }
+  .studyPage .quickSkills { grid-template-columns: 1fr; }
+  .studyPage .quickSkills button { min-height: 38px; }
+  .studyContextTitle small { display: none; }
+  .studyContextActions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  .studyContextActions button { padding-inline: 8px; min-width: 0; white-space: normal; }
+  .studyChatPanel .assistantMessages { padding: 12px; }
+}
+@media (max-width: 440px) and (max-height: 700px) {
+  .studyChatPanel .assistantWelcome { padding-block: 4px; }
+  .studyChatPanel .assistantWelcome .assistantIcon { display: none; }
+  .studyChatPanel .assistantWelcome h2 { font-size: 19px; margin: 4px 0; }
+  .studyChatPanel .assistantWelcome p { margin: 4px auto 10px; }
 }
 
-@media (max-width: 760px) {
-  .assistantLayout.settingsOpen .skillMenu { display: none; }
-  .assistantLayout.settingsOpen .assistantInput, .assistantLayout.settingsOpen .assistantFoot { display: none; }
-  .assistantLayout.settingsOpen .assistantChat { grid-template-rows: auto minmax(0, 1fr); }
-  .assistantLayout.settingsOpen .assistantWelcome { display: none; }
-  .assistantLayout.settingsOpen .assistantMessages { padding: 8px; }
-  .assistantLayout.settingsOpen .aiConnection { gap: 7px; padding: 10px; }
-  .assistantLayout.settingsOpen .aiConnection input { padding: 9px; margin-top: 3px; }
-  .assistantHeader { min-height: 37px; padding: 3px 8px; }
-  .assistantLayout:not(.settingsOpen) .assistantSide { gap: 3px; }
-  .assistantLayout:not(.settingsOpen) .connectionToggle { min-height: 26px; padding: 0 8px; }
-  .assistantLayout:not(.settingsOpen) .assistantInput textarea { min-height: 42px; }
-  .assistantLayout:not(.settingsOpen) .assistantFoot { display: none; }
-  .assistantLayout:not(.settingsOpen) .assistantChat { grid-template-rows: auto minmax(0,1fr) auto; }
-}
+.studyShell .studyPageEmpty { grid-template-rows: auto minmax(0, 1fr); }
+.studySourceGate { justify-content: center; overflow: auto; padding: 12px; }
+.studySourceGate .studyContextActions { justify-content: center; }

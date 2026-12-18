@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
-from . import access, assistant, folders, materials, organization
+from . import access, assistant, chatgpt, folders, materials, organization
 from .config import Settings
 from .errors import install_error_handlers
 from .state import State
@@ -53,6 +53,7 @@ def create_app(
     app.include_router(folders.router)
     app.include_router(organization.router)
     app.include_router(assistant.router)
+    app.include_router(chatgpt.router)
     install_error_handlers(app)
 
     @app.middleware("http")

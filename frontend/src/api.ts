@@ -1,4 +1,4 @@
-export type Account = { user_id: string; workspace_id: string }
+export type Account = { user_id: string; workspace_id: string; email?: string }
 export type Named = { id: string; name: string }
 export type Workspace = Named & { can_edit: boolean; folder_id?: string | null }
 export type Folder = Named & { subject_id: string; material_count: number }
@@ -219,16 +219,20 @@ export type AssistantAnswer = {
   context_count: number
   revision: number
 }
+export type StudySource = { kind: 'material' | 'folder'; id: string; label: string; subject: string; format?: string }
 export type StudyTurn = { role: 'user' | 'assistant'; content: string; result?: AssistantAnswer }
 export function assistantApi(id: string) {
   const base = '/workspaces/' + encodeURIComponent(id)
-  const folderPath = (folder: string) => base + '/folders/' + encodeURIComponent(folder) + '/assistant'
+  const sourcePath = (source: StudySource) => base + '/assistant?' + source.kind + '_id=' + encodeURIComponent(source.id)
+  const chatgpt = base + '/assistant/chatgpt'
   return {
-    check: (connection: { api_key: string; model: string }) =>
-      request<{ connected: boolean; model: string }>(base + '/assistant/connection', 'POST', connection),
-    info: (folder: string) => request<{ folder: string; materials: number; notes: number; ready: number; pending: number; revision: number; turns: StudyTurn[] }>(folderPath(folder)),
-    clear: (folder: string) => request<{ revision: number }>(folderPath(folder), 'DELETE'),
-    send: (folder: string, body: { api_key: string; model: string; mode: AssistantMode; message: string; revision: number }) =>
-      request<AssistantAnswer>(folderPath(folder), 'POST', body),
+    chatgptStatus: () => request<{ connected: boolean; email: string }>(chatgpt),
+    chatgptStart: () => request<{ url: string }>(chatgpt + '/start', 'POST'),
+    chatgptModels: () => request<{ id: string; name: string }[]>(chatgpt + '/models'),
+    chatgptDisconnect: () => request<{ revoked: boolean }>(chatgpt, 'DELETE'),
+    info: (source: StudySource) => request<{ folder: string | null; materials: number; notes: number; ready: number; pending: number; revision: number; turns: StudyTurn[] }>(sourcePath(source)),
+    clear: (source: StudySource) => request<{ revision: number }>(sourcePath(source), 'DELETE'),
+    send: (source: StudySource, body: { provider: 'chatgpt'; model: string; mode: AssistantMode; message: string; revision: number }) =>
+      request<AssistantAnswer>(sourcePath(source), 'POST', body),
   }
 }

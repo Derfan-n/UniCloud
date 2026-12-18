@@ -22,6 +22,7 @@ import {
   Pencil,
   Plus,
   Search,
+  Sparkles,
   Star,
   Tag,
   Trash2,
@@ -52,7 +53,7 @@ import { Auth, MaterialForm, ImportStatus, NameForm, Share, type CopyItem } from
 import { Card, type Entry, Status } from './cards'
 import { Cat, color, Cover } from './art'
 import { Viewer } from './viewer'
-import { Assistant, ConnectionForm, type AiConnection } from './assistant'
+import { Assistant, ChatGPTConnectionForm, returnedFromChatGPT, useChatGPTPlan } from './assistant'
 import {
   FolderName,
   FolderTile,
@@ -67,7 +68,7 @@ import {
 
 const pages = [
   ['all', 'Все материалы', LibraryBig],
-  ['points', 'Контрольные точки', GraduationCap],
+  ['ai', 'ИИ', Sparkles],
   ['imported', 'Недавно скопированные', Copy],
   ['stars', 'Избранное', Star],
   ['recent', 'Недавние', Clock3],
@@ -87,7 +88,6 @@ type Dialog =
   | 'share'
   | 'actions'
   | 'profile'
-  | 'assistant'
   | 'help'
   | 'view'
   | 'nav'
@@ -137,18 +137,32 @@ function useIds(key: string) {
   ] as const
 }
 
+function Avatar() {
+  return (
+    <span className="accountAvatar" aria-hidden="true">
+      <svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor"
+        strokeWidth="2.1" strokeLinecap="round">
+        <path d="M12 9v4m8-4v4M8 18q7 12 16 0" />
+      </svg>
+    </span>
+  )
+}
+
 export function Library({ user, id, scope, login }: Props) {
   const client = useMemo(() => workspace(id, scope), [id, scope])
   const [data, setData] = useState<Data>()
   const [fatal, setFatal] = useState('')
-  const [aiConnection, setAiConnection] = useState<AiConnection>({ api_key: '', model: 'gpt-6-luna' })
-  const [dialog, show] = useState<Dialog>(deepLink ? 'view' : null)
+  const chatgpt = useChatGPTPlan(id, user?.workspace_id === id && !scope)
+  const [studyKey, setStudyKey] = useState<{ kind: 'folder' | 'material'; id: string }>()
+  const [dialog, show] = useState<Dialog>(deepLink ? 'view' : returnedFromChatGPT ? 'profile' : null)
   const [current, focus] = useState<Entry>()
   const [editing, setEditing] = useState<Material>()
   const [tab, setTab] = useState<string>(
-    user?.workspace_id === id && params.get('view') === 'imported' ? 'imported' : 'all',
+    user?.workspace_id === id && (returnedFromChatGPT || params.get('view') === 'ai')
+      ? 'ai' : user?.workspace_id === id && params.get('view') === 'imported' ? 'imported' : 'all',
   )
   const [folder, setFolder] = useState('')
+  const [folderFilter, setFolderFilter] = useState('')
   const [activeActionFolder, setActiveActionFolder] = useState<FolderData>()
   const [toMove, setToMove] = useState<Material[]>([])
   const [dropTarget, setDropTarget] = useState<FolderData | null>(null)
@@ -193,11 +207,12 @@ export function Library({ user, id, scope, login }: Props) {
     setError('')
   }
   function reset(next = 'all') {
-    if (!guest && (next === 'imported' || tab === 'imported')) {
-      history.replaceState(null, '', next === 'imported' ? '/?view=imported' : location.pathname)
+    if (!guest && ([next, tab].some((item) => item === 'imported' || item === 'ai'))) {
+      history.replaceState(null, '', next === 'imported' || next === 'ai' ? '/?view=' + next : location.pathname)
     }
     setTab(next)
     setFolder('')
+    setFolderFilter('')
     select([])
     type('')
     setTag('')
@@ -339,14 +354,18 @@ export function Library({ user, id, scope, login }: Props) {
   const title = q
     ? 'Результаты поиска'
     : activeFolder?.name || subject || pages.find((p) => p[0] === tab)?.[1] || ''
+  const titleParts = title.match(/^(.*?)(\S+)\s*$/s)
   const folderById = new Map(folders.map((f) => [f.id, f]))
   const subjectFolders = currentSubject ? folders.filter((f) => f.subject_id === currentSubject.id) : []
+  const subjectOverview = Boolean(currentSubject && !activeFolder && !q)
+  const selectedFolder = subjectFolders.find((item) => item.id === folderFilter)
+  const appliedFolderFilter = subjectOverview ? selectedFolder?.id ?? (folderFilter === 'unfiled' ? 'unfiled' : '') : ''
   const visibleFolders: FolderHit[] = q
     ? found?.query === q
       ? (found.folders ?? [])
       : []
     : !pinned && (!activeFolder || dragging)
-      ? (tab === 'points' ? folders : subjectFolders).filter((f) => f.id !== activeFolder?.id).map((f) => ({ ...f, subject: tab === 'points' ? nameOf(subjects, f.subject_id) : '' }))
+      ? subjectFolders.filter((f) => f.id !== activeFolder?.id).map((f) => ({ ...f, subject: '' }))
       : []
   const all = materials.map((m) => ({
     ...m,
@@ -354,27 +373,42 @@ export function Library({ user, id, scope, login }: Props) {
     folder_name: m.folder_id ? folderById.get(m.folder_id)?.name : undefined,
     tag: m.tag_id ? nameOf(tags, m.tag_id) : '',
   }))
+  const studySources = tab === 'ai' ? [
+    ...all.map((item) => ({
+      kind: 'material' as const, id: item.id, label: item.title,
+      subject: [item.subject, item.folder_name].filter(Boolean).join(' / '),
+      format: formats[item.file_type],
+    })),
+    ...folders.map((item) => ({
+      kind: 'folder' as const, id: item.id, label: item.name, subject: nameOf(subjects, item.subject_id),
+    })),
+  ] : []
+  const studySource = studySources.find((item) => item.kind === studyKey?.kind && item.id === studyKey.id)
+  function openAI(kind?: 'material' | 'folder', sourceId?: string) {
+    setStudyKey(kind && sourceId ? { kind, id: sourceId } : undefined)
+    reset('ai')
+  }
   const byId = new Map(all.map((m) => [m.id, m]))
   const matches: Entry[] = q
     ? (found?.items || []).map((h) => ({ tag: '', ...byId.get(h.material_id), ...h, id: h.material_id }))
     : all.filter((m) => {
         if (activeFolder) return m.folder_id === activeFolder.id
-        if (tab === 'points') return false
         if (tab === 'imported') return m.is_imported
         if (tab === 'stars') return stars.includes(m.id)
         if (tab === 'recent') return recent.includes(m.id)
-        return !currentSubject || (m.subject_id === currentSubject.id && !m.folder_id)
+        return !currentSubject || m.subject_id === currentSubject.id
       })
   const items = matches.filter((m) => {
     const tagId = byId.get(m.id)?.tag_id
-    return (!format || format === m.file_type) && (!tag || (tag === 'untagged' ? !tagId : tagId === tag))
+    const folderId = byId.get(m.id)?.folder_id
+    const inFolder = !appliedFolderFilter ||
+      (appliedFolderFilter === 'unfiled' ? !folderId : folderId === appliedFolderFilter)
+    return inFolder && (!format || format === m.file_type) &&
+      (!tag || (tag === 'untagged' ? !tagId : tagId === tag))
   })
   if (sort === 'title') items.sort((a, b) => a.title.localeCompare(b.title, 'ru', { numeric: true }))
   else if (!q && tab === 'recent') items.sort((a, b) => recent.indexOf(a.id) - recent.indexOf(b.id))
-  const headingCount =
-    !q && currentSubject && !activeFolder && !tag && !format
-      ? materials.filter((m) => m.subject_id === currentSubject.id).length
-      : items.length + (q || tab === 'points' ? visibleFolders.length : 0)
+  const headingCount = items.length + (q ? visibleFolders.length : 0)
   const waiting = q && found?.query !== q
   function goFolder(item: FolderData) {
     reset(item.subject_id)
@@ -554,7 +588,7 @@ export function Library({ user, id, scope, login }: Props) {
                 key={key}
                 className={key === 'imported' ? 'copiesNav' : undefined}
                 aria-current={tab === key && !q ? 'page' : undefined}
-                onClick={() => reset(key)}
+                onClick={() => key === 'ai' ? openAI() : reset(key)}
               >
                 <Icon />
                 {label}
@@ -599,6 +633,23 @@ export function Library({ user, id, scope, login }: Props) {
       </div>
     </>
   )
+  const folderSection = visibleFolders.length > 0 && (
+    <section className={'folderSection' + (subjectOverview && !dragging ? ' subjectFolderSection' : '')} aria-label="Папки">
+      <h2>{dragging && activeFolder ? 'Другие папки предмета' : 'Папки'}</h2>
+      <div className={'folderGrid ' + (list ? 'folderList' : '')}>
+        {visibleFolders.map((item) => (
+          <FolderTile
+            key={item.id}
+            folder={item}
+            subject={item.subject}
+            open={() => goFolder(item)}
+            actions={() => handleFolder(item)}
+            drop={!guest && !q ? (ids) => beginDrop(ids, item) : undefined}
+          />
+        ))}
+      </div>
+    </section>
+  )
   const create = (
     <button aria-label="Добавить материал" className="primary add" onClick={() => show('add')}>
       <Plus />
@@ -624,7 +675,7 @@ export function Library({ user, id, scope, login }: Props) {
     </button>
   )
   return (
-    <div className="shell">
+    <div className={tab === 'ai' && !guest ? 'shell studyShell' : 'shell'}>
       <aside>
         <Brand />
         {sidebar}
@@ -637,7 +688,7 @@ export function Library({ user, id, scope, login }: Props) {
           <div className="mobile">
             <Brand />
           </div>
-          <div className="search">
+          {tab === 'ai' && !guest ? <div className="studyHeaderSpace" /> : <div className="search">
             <Search />
             <input
               ref={search}
@@ -667,7 +718,7 @@ export function Library({ user, id, scope, login }: Props) {
             ) : (
               <kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'} K</kbd>
             )}
-          </div>
+          </div>}
           {!guest ? (
             <button className="outline share" aria-label="Поделиться" onClick={() => show('share')}>
               <Link2 />
@@ -685,24 +736,15 @@ export function Library({ user, id, scope, login }: Props) {
           )}
           {user && (
             <button className="profile" aria-label="Аккаунт" onClick={() => show('profile')}>
-              <span>
-                <svg
-                  width="32"
-                  height="32"
-                  viewBox="0 0 32 32"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.1"
-                  strokeLinecap="round"
-                >
-                  <path d="M12 9v4m8-4v4M8 18q7 12 16 0" />
-                </svg>
-              </span>
+              <Avatar />
               <ChevronDown size={16} />
             </button>
           )}
         </header>
-        <section className="content">
+        {tab === 'ai' && !guest ? (
+          <Assistant workspaceId={id} source={studySource} sources={studySources}
+            onSource={setStudyKey} chatgpt={chatgpt} onAccount={() => show('profile')} />
+        ) : <section className="content">
           {guest && (
             <div className="guest">
               <Eye />
@@ -721,11 +763,18 @@ export function Library({ user, id, scope, login }: Props) {
           )}
           <div className="heading">
             <h1>
-              {title} {!waiting && (!q || !found?.error) && <small>{headingCount}</small>}
+              {!waiting && (!q || !found?.error) && titleParts ? (
+                <>
+                  {titleParts[1]}
+                  <span className="headingTitleEnd">
+                    <span className="headingTitleWord">{titleParts[2]}</span>{' '}<small>{headingCount}</small>
+                  </span>
+                </>
+              ) : title}
             </h1>
             <div className="folderButtons">
-              {!guest && activeFolder && !q && (
-                <button className="outline aiOpen" onClick={() => show('assistant')}>
+              {!guest && !q && (
+                <button className="outline aiOpen" onClick={() => activeFolder ? openAI('folder', activeFolder.id) : openAI()}>
                   <GraduationCap /> Подготовиться с ИИ
                 </button>
               )}
@@ -790,7 +839,20 @@ export function Library({ user, id, scope, login }: Props) {
               open={() => show('proposals')}
             />
           )}
-          <div className="tools">
+          <div className={subjectOverview ? "tools subjectTools" : "tools"}>
+            {subjectOverview && subjectFolders.length > 0 && (
+              <Picker
+                icon={<Folder />}
+                label="Папка"
+                value={appliedFolderFilter}
+                options={{
+                  '': 'Все папки',
+                  unfiled: 'Без папки',
+                  ...Object.fromEntries(subjectFolders.map((item) => [item.id, item.name])),
+                }}
+                change={(value) => { setFolderFilter(value); select([]) }}
+              />
+            )}
             <Picker
               icon={<Tag />}
               label="Тег"
@@ -827,23 +889,7 @@ export function Library({ user, id, scope, login }: Props) {
               {view(true)}
             </div>
           </div>
-          {visibleFolders.length > 0 && (
-            <section className="folderSection" aria-label="Папки">
-              <h2>{dragging && activeFolder ? 'Другие папки предмета' : tab === 'points' ? 'Выберите контрольную точку' : 'Папки'}</h2>
-              <div className={'folderGrid ' + (list ? 'folderList' : '')}>
-                {visibleFolders.map((item) => (
-                  <FolderTile
-                    key={item.id}
-                    folder={item}
-                    subject={item.subject}
-                    open={() => goFolder(item)}
-                    actions={() => handleFolder(item)}
-                    drop={!guest && !q ? (ids) => beginDrop(ids, item) : undefined}
-                  />
-                ))}
-              </div>
-            </section>
-          )}
+          {(!subjectOverview || dragging) && folderSection}
           {!guest && dragging && currentSubject && (
             <div
               className="folderDrop"
@@ -863,9 +909,6 @@ export function Library({ user, id, scope, login }: Props) {
               <Move />В предмет, без папки
             </div>
           )}
-          {!q && currentSubject && !activeFolder && (visibleFolders.length > 0 || items.length > 0) && (
-            <h2 className="folderSectionTitle">Остальные материалы</h2>
-          )}
           {waiting ? (
             <Loading label="Ищем по всей базе…" />
           ) : q && found?.error ? (
@@ -880,6 +923,7 @@ export function Library({ user, id, scope, login }: Props) {
                 <Card
                   key={item.id + '-' + i}
                   item={item}
+                  withinSubject={subjectOverview}
                   guest={guest}
                   favorite={stars.includes(item.id)}
                   selected={selected.some((c) => c.id === item.id)}
@@ -907,9 +951,7 @@ export function Library({ user, id, scope, login }: Props) {
                 />
               ))}
             </div>
-          ) : (q || tab === 'points') && visibleFolders.length ? null : tab === 'points' && !q ? (
-            <Empty title='Контрольных точек пока нет'><p>Создайте предмет и папку с учебными материалами.</p></Empty>
-          ) : q || tag || format ? (
+          ) : q && visibleFolders.length ? null : q || tag || format || appliedFolderFilter ? (
             <Empty title="Ничего не найдено">
               <p>Попробуйте другие слова или измените фильтры.</p>
               <button className="outline" onClick={() => reset(tab)}>
@@ -951,7 +993,7 @@ export function Library({ user, id, scope, login }: Props) {
                 activeFolder
                   ? 'В этой папке пока пусто'
                   : subject
-                    ? 'Вне папок пока нет материалов'
+                    ? 'В этом предмете пока нет материалов'
                     : 'Здесь пока нет материалов'
               }
             >
@@ -960,7 +1002,8 @@ export function Library({ user, id, scope, login }: Props) {
               )}
             </Empty>
           )}
-        </section>
+          {subjectOverview && !dragging && folderSection}
+        </section>}
       </main>
       {notice && (
         <div className="toast" role="status">
@@ -995,8 +1038,11 @@ export function Library({ user, id, scope, login }: Props) {
         <Modal title="Аккаунт" busy={busy} close={close}>
           <div className="stack">
             {guest && <a href="/">Моя база</a>}
-            <p>Избранное и недавние материалы хранятся в этом браузере.</p>
-            {!guest && <ConnectionForm workspaceId={id} connection={aiConnection} update={setAiConnection} />}
+            <div className="accountIdentity">
+              <Avatar />
+              <strong>{user?.email || 'Аккаунт UniCloud'}</strong>
+            </div>
+            {!guest && <ChatGPTConnectionForm workspaceId={id} chatgpt={chatgpt} />}
             <Alert>{error}</Alert>
             <button
               disabled={busy}
@@ -1016,10 +1062,6 @@ export function Library({ user, id, scope, login }: Props) {
       )}
       {(dialog === 'auth' || dialog === 'saveAuth') && (
         <Auth done={authenticated} saving={dialog === 'saveAuth'} close={close} />
-      )}
-      {dialog === 'assistant' && activeFolder && user && !guest && (
-        <Assistant key={activeFolder.id} workspaceId={id} folder={activeFolder}
-          subject={currentSubject?.name || ''} connection={aiConnection} updateConnection={setAiConnection} close={close} />
       )}
       {dialog === 'view' && (
         <Viewer
@@ -1058,6 +1100,10 @@ export function Library({ user, id, scope, login }: Props) {
               </button>
             ) : (
               <>
+                <button disabled={busy} onClick={() => openAI('material', current.id)}>
+                  <GraduationCap />
+                  Подготовиться с ИИ
+                </button>
                 <button disabled={busy} onClick={() => edit(current)}>
                   <Pencil />
                   Изменить
@@ -1157,6 +1203,7 @@ export function Library({ user, id, scope, login }: Props) {
                   onClick={() =>
                     void run(async () => {
                       await client.removeFolder(activeActionFolder.id)
+                      if (folderFilter === activeActionFolder.id) setFolderFilter('')
                       if (activeFolder?.id === activeActionFolder.id)
                         reset(activeActionFolder.subject_id)
                       else close()

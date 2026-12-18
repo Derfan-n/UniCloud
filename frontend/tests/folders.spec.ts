@@ -81,7 +81,7 @@ async function fixture(
     const action = req.method()
     const json = (data: unknown, status = 200) => route.fulfill({ json: data, status })
     if (path === '/api/me')
-      return json(guest ? { user_id: 'u2', workspace_id: 'w2' } : { user_id: 'u1', workspace_id: 'w1' })
+      return json(guest ? { user_id: 'u2', workspace_id: 'w2' } : { user_id: 'u1', workspace_id: 'w1', email: 'demo@example.test' })
     if (path === '/api/share/test/accept') return json({ workspace_id: 'w1', folder_id: lab.id })
     if (path === '/api/workspaces/w2/imports') {
       const body = req.postDataJSON()
@@ -98,6 +98,10 @@ async function fixture(
       })
     }
     const routePath = path.replace('/api/workspaces/w1', '')
+    if (routePath === '/assistant') return json({ folder: null, turns: [], revision: 0, pending: 0 })
+    if (routePath === '/assistant/chatgpt') return json({ connected: false, email: '' })
+    if (routePath === '/assistant/chatgpt/start')
+      return json({ url: 'https://auth.openai.com/api/accounts/authorize?state=synthetic' })
     if (guest) seen.scopes.push(url.searchParams.get(scope))
     const relevant = guest ? rows.filter((m) => m.folder_id === lab.id) : rows
     const visibleFolders = () =>
@@ -272,7 +276,7 @@ test('Папка создаётся, переименовывается и от�
   await openSubject(page)
   await expect(fileFolder(page, lab.name)).toBeVisible()
   await expect(fileFolder(page, other.name)).toHaveCount(0)
-  await expect(materialButton(page, sample)).toHaveCount(0)
+  await expect(materialButton(page, sample)).toBeVisible()
   await page.getByRole('button', { name: 'Новая папка' }).click()
   await page.getByLabel('Название папки').fill('Практика')
   await page.getByRole('button', { name: 'Создать папку', exact: true }).click()
@@ -348,7 +352,7 @@ test('Правка папки и удаление снимают выделен�
   await page.getByRole('button', { name: 'Изменить' }).click()
   await page.locator('select[name=folder_id]').selectOption(lab.id)
   await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
-  await expect(materialButton(page, method)).toHaveCount(0)
+  await expect(page.locator('.card').filter({ hasText: method }).locator('.subject')).toHaveText(lab.name)
   expect(calls.patched[0]).toEqual({
     folder_id: lab.id,
     expected_folder_id: null,
@@ -586,4 +590,127 @@ test('Просмотр по ссылке ограничен папкой, её �
   expect(calls.imports).toEqual(
     Array(2).fill({ source_workspace_id: 'w1', source_folder_id: lab.id, scope_folder_id: lab.id }),
   )
+})
+
+
+test('Вкладка ИИ требует файл или папку перед открытием чата на мобильном', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 })
+  await fixture(page)
+  await page.route('https://auth.openai.com/**', (route) =>
+    route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<h1>Проверка перехода к ChatGPT</h1>' }),
+  )
+  const entry = page.getByRole('button', { name: 'Подготовиться с ИИ', exact: true })
+  await expect(entry).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
+  await entry.click()
+  await expect(page.getByRole('heading', { name: 'ИИ', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Выбери материал для разбора' })).toBeVisible()
+  await expect(page.getByRole('textbox', { name: 'Сообщение для ИИ' })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Подключение ChatGPT' })).toHaveCount(0)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Выбрать файл', exact: true }).click()
+  const picker = page.getByRole('dialog')
+  await picker.getByLabel('Поиск по файлам').fill(secret)
+  const infoRequest = page.waitForRequest((req) => req.url().includes('/assistant?material_id=m5'))
+  await picker.getByRole('button', { name: new RegExp(secret) }).click()
+  await infoRequest
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByText(secret, { exact: true })).toBeVisible()
+  await expect(page.getByRole('textbox', { name: 'Сообщение для ИИ' })).toBeDisabled()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
+  await page.getByRole('button', { name: 'Аккаунт', exact: true }).click()
+  await expect(page.getByRole('dialog').getByText('demo@example.test')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'Открыть настройки аккаунта' }).click()
+  const signIn = page.getByRole('dialog').getByRole('button', { name: 'Войти через ChatGPT' })
+  await expect(signIn).toBeVisible()
+  await signIn.click()
+  await expect(page.getByRole('heading', { name: 'Проверка перехода к ChatGPT' })).toBeVisible()
+})
+
+
+test('Поиск файла находит текст и длинный диалог помещается в рабочую область', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 })
+  await fixture(page)
+  await page.route('**/assistant/chatgpt', route => route.fulfill({ json: { connected: true, email: '' } }))
+  await page.route('**/assistant/chatgpt/models', route => route.fulfill({ json: [{ id: 'm', name: 'GPT' }] }))
+  await page.route('**/search?*', route => {
+    const query = new URL(route.request().url()).searchParams.get('q')
+    return query === 'термин из текста'
+      ? route.fulfill({ json: { items: [{ material_id: 'm5' }], folders: [] } })
+      : route.fallback()
+  })
+  await page.route('**/assistant?material_id=m5', route => route.fulfill({ json: {
+    folder: secret, pending: 0, revision: 1,
+    turns: [{ role: 'user', content: 'Вопрос' }, { role: 'assistant', content: 'Длинный ответ.\n'.repeat(90) }],
+  } }))
+  await page.goto('/?view=ai')
+  await page.getByRole('button', { name: 'Выбрать файл' }).click()
+  const picker = page.getByRole('dialog')
+  await picker.getByLabel('Поиск по файлам').fill('термин из текста')
+  await picker.getByRole('button', { name: new RegExp(secret) }).click()
+  await expect(page.getByText('Длинный ответ.', { exact: true }).first()).toBeVisible()
+  expect(await page.evaluate(() => {
+    const pane = document.querySelector('.assistantMessages')!
+    const form = document.querySelector('.assistantInput')!.getBoundingClientRect()
+    return pane.scrollHeight > pane.clientHeight &&
+      document.documentElement.scrollHeight === innerHeight &&
+      document.documentElement.scrollWidth === innerWidth &&
+      form.top >= 0 && form.bottom <= innerHeight
+  })).toBe(true)
+})
+
+test('Счётчик остаётся рядом с последним словом при переносе заголовка', async ({ page }) => {
+  await fixture(page)
+  for (const subjectName of [subject.name, otherSubject.name]) {
+    await page.setViewportSize({ width: 1470, height: 800 })
+    await openSubject(page, subjectName)
+    const heading = page.getByRole('heading', { name: new RegExp(subjectName + ' \\d+') })
+    await expect(heading).toBeVisible()
+    await page.evaluate(() => document.fonts.ready)
+
+    for (const width of [1470, 1440, 1200, 1120, 980, 768, 390, 320]) {
+      await page.setViewportSize({ width, height: 800 })
+      await expect.poll(() => heading.evaluate((element) => {
+        const ending = element.querySelector('.headingTitleEnd')!
+        const text = ending.querySelector('.headingTitleWord')!.firstChild!
+        const range = document.createRange()
+        range.setStart(text, text.textContent!.length - 1)
+        range.setEnd(text, text.textContent!.length)
+        const word = range.getBoundingClientRect()
+        const count = ending.querySelector('small')!.getBoundingClientRect()
+        return count.left >= word.right - 1 &&
+          count.top < word.bottom && count.bottom > word.top &&
+          document.documentElement.scrollWidth <= innerWidth
+      }), { message: 'Счётчик должен остаться на строке последнего слова при ширине ' + width }).toBe(true)
+    }
+  }
+})
+
+
+test('Предмет показывает файлы из всех папок и фильтрует их без перехода', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await fixture(page)
+  await page.getByRole('button', { name: 'Меню', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: /^ИСИТ/ }).click()
+  const folderPicker = page.getByLabel('Папка', { exact: true })
+  await expect(folderPicker).toHaveValue('')
+  await expect(page.locator('.card')).toHaveCount(4)
+  await expect(page.locator('.card').filter({ hasText: sample }).locator('.subject')).toHaveText(lab.name)
+  await expect(page.locator('.card').filter({ hasText: method }).locator('.subject')).toHaveText('Без папки')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+
+  await folderPicker.selectOption(lab.id)
+  await expect(page.locator('.card')).toHaveCount(1)
+  await expect(materialButton(page, sample)).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'ИСИТ 1', exact: true })).toBeVisible()
+  await folderPicker.selectOption('unfiled')
+  await expect(page.locator('.card')).toHaveCount(3)
+  await expect(materialButton(page, sample)).toHaveCount(0)
+  await folderPicker.selectOption('')
+  await expect(page.locator('.card')).toHaveCount(4)
+
+  await fileFolder(page, lab.name).click()
+  await expect(page.getByRole('heading', { name: 'ЛР4 1', exact: true })).toBeVisible()
+  await expect(folderPicker).toHaveCount(0)
 })

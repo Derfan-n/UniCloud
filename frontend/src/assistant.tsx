@@ -1,62 +1,113 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { BookOpen, ChartNoAxesCombined, ClipboardCheck, GraduationCap, KeyRound, Lightbulb, Send, Sparkles, Target, Trash2 } from 'lucide-react'
-import { assistantApi, message, type AssistantMode, type ChartData, type Folder, type StudyTurn } from './api'
+import { BookOpen, ClipboardCheck, ChevronDown, FileText, FolderOpen, GraduationCap, KeyRound, Search, Send, Sparkles, Trash2, X } from 'lucide-react'
+import { assistantApi, message, workspace, type AssistantMode, type ChartData, type StudySource, type StudyTurn } from './api'
 import { Alert, Modal } from './common'
 import './assistant.css'
 
-export type AiConnection = { api_key: string; model: string }
-type Turn = StudyTurn
+export type ChatGPTPlan = { email: string; model: string }
+export type PlanModel = { id: string; name: string }
 
-const skills = [
-  { id: 'plan', name: 'План подготовки', prompt: 'Составь план подготовки к этой контрольной точке.', icon: Target },
-  { id: 'explain', name: 'Изучить с нуля', prompt: 'Объясни базу, необходимую для успешной сдачи.', icon: BookOpen },
-  { id: 'analogies', name: 'Объяснить на аналогиях', prompt: 'Объясни самые сложные понятия на понятных аналогиях.', icon: Lightbulb },
-  { id: 'report', name: 'Разобрать отчёт', prompt: 'Разбери отчёт и объясни, что нужно понимать в каждой части.', icon: ClipboardCheck },
-  { id: 'practice', name: 'Практика', prompt: 'Дай первое практическое задание для закрепления материала.', icon: Sparkles },
-  { id: 'defense', name: 'Симуляция защиты', prompt: 'Начни тренировочную защиту. Задай первый вопрос и дождись ответа.', icon: GraduationCap },
-  { id: 'visualize', name: 'Графики и схемы', prompt: 'Покажи подходящую визуализацию ключевого понятия из материалов.', icon: ChartNoAxesCombined },
-] as const
-
-export function ConnectionForm({ workspaceId, connection, update }: {
-  workspaceId: string; connection: AiConnection; update: (value: AiConnection) => void
-}) {
-  const [status, setStatus] = useState('')
+export function useChatGPTPlan(workspaceId: string, editable: boolean) {
+  const [plan, setPlan] = useState<ChatGPTPlan>()
+  const [models, setModels] = useState<PlanModel[]>([])
   const [error, setError] = useState('')
+  const [loading, setLoading] = useState(editable)
+  useEffect(() => {
+    if (!editable) { setLoading(false); return }
+    let disposed = false
+    const client = assistantApi(workspaceId)
+    setLoading(true)
+    void (async () => {
+      try {
+        const status = await client.chatgptStatus()
+        if (disposed || !status.connected) return
+        setPlan({ email: status.email, model: '' })
+        const available = await client.chatgptModels()
+        if (disposed) return
+        setModels(available)
+        setPlan({ email: status.email, model: available[0]?.id ?? '' })
+        if (!available.length) setError('Для этого аккаунта не нашлось доступных моделей.')
+      } catch (e) {
+        if (!disposed) setError(message(e))
+      } finally {
+        if (!disposed) setLoading(false)
+      }
+    })()
+    return () => { disposed = true }
+  }, [workspaceId, editable])
+  return { plan, setPlan, models, error, loading }
+}
+
+type ChatGPTConnection = ReturnType<typeof useChatGPTPlan>
+const signInResult = new URLSearchParams(location.search).get('chatgpt')
+if (signInResult) {
+  const clean = new URL(location.href)
+  clean.searchParams.delete('chatgpt')
+  history.replaceState(null, '', clean)
+}
+export const returnedFromChatGPT = Boolean(signInResult)
+
+export function ChatGPTConnectionForm({ workspaceId, chatgpt }: {
+  workspaceId: string; chatgpt: ChatGPTConnection
+}) {
   const [busy, setBusy] = useState(false)
-  function change(value: AiConnection) {
-    update(value)
-    setStatus('')
-    setError('')
-  }
-  async function check() {
-    setBusy(true); setStatus(''); setError('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState(
+    signInResult === 'denied' ? 'Разреши использование тарифа ChatGPT, чтобы подключить ИИ.' :
+    signInResult === 'expired' ? 'Сессия входа истекла. Начни вход заново.' :
+    signInResult === 'error' ? 'Не удалось завершить вход. Попробуй подключиться снова.' : '',
+  )
+  const client = assistantApi(workspaceId)
+  async function connect() {
+    setBusy(true); setError(''); setNotice('')
     try {
-      await assistantApi(workspaceId).check(connection)
-      setStatus('Подключение работает — модель доступна.')
+      const { url } = await client.chatgptStart()
+      location.assign(url)
+    } catch (e) {
+      setError(message(e))
+      setBusy(false)
+    }
+  }
+  async function disconnect() {
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const result = await client.chatgptDisconnect()
+      chatgpt.setPlan(undefined)
+      if (!result.revoked) setNotice('ChatGPT отключён. Доступ со стороны ChatGPT можно проверить в настройках использования.')
     } catch (e) { setError(message(e)) }
     finally { setBusy(false) }
   }
   return <section className="aiConnection stack">
-    <div><h3>Подключение OpenAI</h3><p>Ключ проекта из OpenAI API. Он хранится только до обновления страницы.</p></div>
-    <label>API-ключ
-      <input type="password" autoComplete="off" placeholder="sk-…" value={connection.api_key}
-        disabled={busy} onChange={(e) => change({ ...connection, api_key: e.target.value.trim() })} />
-    </label>
-    <label>Модель
-      <input value={connection.model} disabled={busy} placeholder="gpt-6-luna"
-        onChange={(e) => change({ ...connection, model: e.target.value })} />
-    </label>
-    <div className="aiConnectionActions">
-      <button className="outline" type="button" disabled={busy || !connection.api_key || !connection.model} onClick={() => void check()}>
-        <KeyRound /> {busy ? 'Проверяем…' : 'Проверить ключ'}
-      </button>
-      {connection.api_key && <button className="link" disabled={busy} onClick={() => change({ ...connection, api_key: '' })}>Отключить</button>}
+    <div><h3>Подключение ChatGPT</h3>
+      <p>ИИ использует лимиты твоего тарифа. Для ответов ChatGPT получает сообщения диалога и фрагменты выбранного материала.</p>
     </div>
-    <Alert>{error}</Alert>
-    {status && <p className="aiSuccess" role="status">{status}</p>}
-    <a href="https://platform.openai.com/api-keys" target="_blank" rel="noreferrer">Где получить API-ключ</a>
+    {chatgpt.loading ? <p role="status">Проверяем подключение…</p> : chatgpt.plan ? <>
+      <p className="aiSuccess" role="status">ChatGPT подключён{chatgpt.plan.email ? ' · ' + chatgpt.plan.email : ''}</p>
+      <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Лимиты и доступ в ChatGPT</a>
+      {chatgpt.models.length > 0 && <label className="aiModel">Модель
+        <span className="aiModelField"><select aria-label="Модель ChatGPT" value={chatgpt.plan.model} onChange={(e) => {
+          const selected = e.target.value
+          chatgpt.setPlan(previous => previous && { ...previous, model: selected })
+        }}>
+          {chatgpt.models.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
+        </select><ChevronDown size={16} aria-hidden="true" /></span>
+      </label>}
+      <div className="aiConnectionActions">
+        <button className="outline" type="button" disabled={busy} onClick={() => void connect()}>Войти повторно</button>
+        <button className="link" type="button" disabled={busy} onClick={() => void disconnect()}>Отключить</button>
+      </div>
+    </> : <button className="primary" type="button" data-oai-siwc-button disabled={busy} onClick={() => void connect()}>
+      <KeyRound /> {busy ? 'Открываем ChatGPT…' : 'Войти через ChatGPT'}
+    </button>}
+    <Alert>{error || notice || (chatgpt.plan && chatgpt.error) || ''}</Alert>
   </section>
 }
+
+const skills = [
+  { id: 'report', name: 'Разобрать материал', prompt: 'Кратко разбери главное в выбранном материале.', icon: ClipboardCheck },
+  { id: 'explain', name: 'Объяснить сложное', prompt: 'Объясни самые сложные понятия простыми словами и приведи пример.', icon: BookOpen },
+  { id: 'defense', name: 'Потренировать защиту', prompt: 'Начни тренировочную защиту. Задай первый вопрос и дождись ответа.', icon: GraduationCap },
+] as const
 
 function AnswerText({ content }: { content: string }) {
   return <div className="aiText">{content.split(/(\x60\x60\x60[\s\S]*?\x60\x60\x60)/g).map((part, i) =>
@@ -100,85 +151,232 @@ function StudyChart({ chart }: { chart: ChartData }) {
   </figure>
 }
 
-export function Assistant({ workspaceId, folder, subject, connection, updateConnection, close }: {
-  workspaceId: string; folder: Folder; subject: string; connection: AiConnection;
-  updateConnection: (value: AiConnection) => void; close: () => void
+
+function SourcePicker({ workspaceId, kind, options, close, choose }: {
+  workspaceId: string; kind: StudySource['kind']; options: StudySource[]; close: () => void;
+  choose: (source: StudySource) => void
 }) {
-  const [turns, setTurns] = useState<Turn[]>([])
+  const [query, setQuery] = useState('')
+  const [found, setFound] = useState<{ query: string; ids: string[]; unavailable?: boolean }>()
+  const isFile = kind === 'material'
+  const trimmed = query.trim()
+  const words = trimmed.toLocaleLowerCase().split(/\s+/)
+  const localMatches = options.filter((item) =>
+    words.every((word) => (item.label + ' ' + item.subject + ' ' + (item.format || '')).toLocaleLowerCase().includes(word)),
+  )
+  const remote = found?.query === trimmed ? found : undefined
+  const searching = isFile && trimmed.length >= 2 && !remote
+  useEffect(() => {
+    if (!isFile || trimmed.length < 2) return
+    const controller = new AbortController()
+    const timer = setTimeout(async () => {
+      try {
+        const result = await workspace(workspaceId).search(trimmed, controller.signal)
+        if (!controller.signal.aborted) {
+          setFound({ query: trimmed, ids: result.items.map((item) => item.material_id) })
+        }
+      } catch {
+        if (!controller.signal.aborted) setFound({ query: trimmed, ids: [], unavailable: true })
+      }
+    }, 250)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [workspaceId, isFile, trimmed])
+
+  const byId = new Map(options.map((item) => [item.id, item]))
+  const filtered = [...new Set([...localMatches.map((item) => item.id), ...(remote?.ids ?? [])])]
+    .map((id) => byId.get(id)).filter((item) => item !== undefined)
+  const Icon = isFile ? FileText : FolderOpen
+  return (
+    <Modal title={isFile ? 'Выбрать файл' : 'Выбрать папку'} close={close} kind="studySetup">
+      <div className="stack">
+        <label className="studyPickerSearch">
+          <Search size={17} aria-hidden="true" />
+          <input data-focus aria-label={isFile ? 'Поиск по файлам' : 'Поиск по папкам'}
+            placeholder={isFile ? 'Название или текст файла' : 'Папка или предмет'}
+            value={query} onChange={(event) => setQuery(event.target.value)} />
+        </label>
+        <div className="studySourceList">
+          {filtered.map((item) => (
+            <button type="button" className="outline studySourceOption" key={item.id} onClick={() => choose(item)}>
+              <Icon size={18} aria-hidden="true" />
+              <span><strong>{item.label}</strong><small>{[item.subject, item.format].filter(Boolean).join(' · ')}</small></span>
+            </button>
+          ))}
+          {searching && <p className="studySearchStatus" role="status">Ищем по содержимому…</p>}
+          {remote?.unavailable && <p className="studySearchStatus" role="status">Поиск по тексту недоступен. Можно искать по названию.</p>}
+          {!filtered.length && !searching && !remote?.unavailable &&
+            <p>{trimmed ? 'Ничего не найдено.' : isFile ? 'В библиотеке ещё нет материалов.' : 'В библиотеке ещё нет папок.'}</p>}
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+export function Assistant({ workspaceId, source, sources, onSource, chatgpt, onAccount }: {
+  workspaceId: string; source?: StudySource; sources: StudySource[];
+  onSource: (source?: StudySource) => void; chatgpt: ChatGPTConnection; onAccount: () => void
+}) {
+  const [picker, setPicker] = useState<StudySource['kind']>()
+  const pickActions = (
+    <div className="studyContextActions">
+      <button type="button" className={source ? 'outline' : 'primary'} onClick={() => setPicker('material')}>
+        <FileText size={17} /> Выбрать файл
+      </button>
+      <button type="button" className="outline" onClick={() => setPicker('folder')}>
+        <FolderOpen size={17} /> Выбрать папку
+      </button>
+    </div>
+  )
+  return (
+    <section className={source ? 'content studyPage' : 'content studyPage studyPageEmpty'} aria-label="ИИ">
+      <h1>ИИ</h1>
+      {source ? <>
+        <div className="studyContext">
+          <div className="studyContextTitle" aria-live="polite">
+            {source.kind === 'folder' ? <FolderOpen size={18} /> : <FileText size={18} />}
+            <div><strong>{source.label}</strong><small>{source.subject}</small></div>
+            <button type="button" className="icon" aria-label="Убрать материал из чата" onClick={() => onSource()}>
+              <X size={17} />
+            </button>
+          </div>
+          {pickActions}
+        </div>
+        <StudyChat key={source.kind + ':' + source.id} workspaceId={workspaceId}
+          source={source} chatgpt={chatgpt} onAccount={onAccount} />
+      </> : (
+        <div className="studyChatPanel studySourceGate">
+          <div className="assistantWelcome">
+            <div className="assistantIcon"><Sparkles /></div>
+            <h2>Выбери материал для разбора</h2>
+            <p>Открой один файл или целую папку из библиотеки. После этого сможешь задать вопрос по материалам.</p>
+            {pickActions}
+          </div>
+        </div>
+      )}
+      {picker && <SourcePicker workspaceId={workspaceId} kind={picker} options={sources.filter((item) => item.kind === picker)}
+        close={() => setPicker(undefined)} choose={(item) => { onSource(item); setPicker(undefined) }} />}
+    </section>
+  )
+}
+
+function StudyChat({ workspaceId, source, chatgpt, onAccount }: {
+  workspaceId: string; source: StudySource; chatgpt: ChatGPTConnection; onAccount: () => void
+}) {
+  const [turns, setTurns] = useState<StudyTurn[]>([])
   const [revision, setRevision] = useState(0)
   const [historyReady, setHistoryReady] = useState(false)
   const [mode, setMode] = useState<AssistantMode>('explain')
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [settings, setSettings] = useState(!connection.api_key)
-  const [context, setContext] = useState<{ materials: number; notes: number; ready: number; pending: number }>()
-  const end = useRef<HTMLDivElement>(null)
+  const [problem, setProblem] = useState('')
+  const [pending, setPending] = useState(0)
+  const messages = useRef<HTMLDivElement>(null)
+  const input = useRef<HTMLTextAreaElement>(null)
   const running = useRef(false)
-  useEffect(() => { assistantApi(workspaceId).info(folder.id).then(info => { setContext(info); setTurns(info.turns); setRevision(info.revision); setHistoryReady(true) }).catch(e => setError(message(e))) }, [workspaceId, folder.id])
-  useEffect(() => { if (turns.length || busy) end.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }) }, [turns, busy])
-  const grades = new Map(turns.flatMap(t => t.result?.assessment ? [[t.result.assessment.topic, t.result.assessment] as const] : []))
+  const connected = Boolean(chatgpt.plan?.model)
+
+  useEffect(() => {
+    let disposed = false
+    assistantApi(workspaceId).info(source).then((info) => {
+      if (disposed) return
+      setPending(info.pending)
+      setTurns(info.turns)
+      setRevision(info.revision)
+      setHistoryReady(true)
+    }).catch((e) => { if (!disposed) setProblem(message(e)) })
+    return () => { disposed = true }
+  }, [workspaceId, source.kind, source.id])
+  useEffect(() => {
+    const pane = messages.current
+    if (pane && (turns.length || busy)) pane.scrollTop = pane.scrollHeight
+  }, [turns, busy])
 
   async function send(text: string, selected: AssistantMode = mode) {
-    if (!text.trim() || !historyReady || running.current) return
-    if (!connection.api_key) { setSettings(true); setError('Подключите свой API-ключ для начала подготовки.'); return }
+    if (!text.trim() || !historyReady || running.current || !chatgpt.plan?.model) return
     running.current = true
-    setError(''); setDraft(''); setBusy(true); setMode(selected)
-    const previous = turns
-    const next: Turn[] = [...previous, { role: 'user', content: text }]
+    setProblem('')
+    setDraft('')
+    setBusy(true)
+    setMode(selected)
+    const next: StudyTurn[] = [...turns, { role: 'user', content: text }]
     setTurns(next)
     try {
-      const result = await assistantApi(workspaceId).send(folder.id, {
-        ...connection, mode: selected, message: text, revision,
+      const result = await assistantApi(workspaceId).send(source, {
+        provider: 'chatgpt', model: chatgpt.plan.model, mode: selected, message: text, revision,
       })
-      const complete: Turn[] = [...next, { role: 'assistant', content: result.reply, result }]
-      setTurns(complete); setRevision(result.revision)
+      setTurns([...next, { role: 'assistant', content: result.reply, result }])
+      setRevision(result.revision)
     } catch (e) {
-      setError(message(e)); setTurns(previous); setDraft(text)
-    } finally { running.current = false; setBusy(false) }
+      setProblem(message(e))
+      setTurns(turns)
+      setDraft(text)
+    } finally {
+      running.current = false
+      setBusy(false)
+    }
   }
 
-  return <Modal title="ИИ-наставник" kind="assistantModal" close={close} busy={busy}>
-    <div className={'assistantLayout' + (settings ? ' settingsOpen' : '')}>
-      <aside className="assistantSide">
-        <div className="assistantIdentity"><div className="assistantIcon"><GraduationCap /></div><div><h3>{folder.name}</h3><p>{subject}</p><small className="mobileContext">{context?.materials ?? folder.material_count} материалов · {context?.notes ?? "…"} заметок</small></div></div>
-        <div className="contextCard"><h4>Контекст контрольной точки</h4>
-          <div className="contextCounts"><span><strong>{context?.materials ?? folder.material_count}</strong> материалов</span><span><strong>{context?.notes ?? '…'}</strong> заметок</span></div>
-          <p>{context ? (context.pending ? 'Индексация ещё идёт. Новые фрагменты появятся автоматически.' : context.ready + ' источников готовы к анализу.') : 'Загружаем контекст…'}</p>
-        </div>
-        <div className="skillMenu"><h4>Режимы подготовки</h4>{skills.map(skill => <button key={skill.id} disabled={busy}
-          className={mode === skill.id ? 'chosen' : ''} onClick={() => { setMode(skill.id); setDraft(skill.prompt) }}>
-          <skill.icon size={18} /> {skill.name}</button>)}</div>
-        {grades.size > 0 && <div className="aiGrades"><h4>Прогресс подготовки</h4>{[...grades.values()].map(g => <div key={g.topic}><span>{g.topic} <strong>{g.score}%</strong></span><progress max="100" value={g.score} /></div>)}</div>}
-        <button className="outline connectionToggle" disabled={busy} onClick={() => setSettings(!settings)}><KeyRound /> {settings ? 'К диалогу' : connection.api_key ? 'Настройки ИИ' : 'Подключить ИИ'}</button>
-      </aside>
-      <section className="assistantChat">
-        <div className="assistantHeader"><span><i className={connection.api_key ? 'connected' : ''} />{connection.api_key ? connection.model : 'Ключ не подключён'}</span>
-          <button className="icon" title="Очистить диалог" aria-label="Очистить диалог" disabled={busy || !turns.length} onClick={async () => { if (!window.confirm('Очистить историю подготовки по этой работе?')) return; setBusy(true); try { const result = await assistantApi(workspaceId).clear(folder.id); setTurns([]); setRevision(result.revision) } catch (e) { setError(message(e)) } finally { setBusy(false) } }}><Trash2 /></button>
-        </div>
-        <div className="assistantMessages" aria-live="polite">
-          {settings && <ConnectionForm workspaceId={workspaceId} connection={connection} update={updateConnection} />}
-          {!turns.length && <div className="assistantWelcome"><div className="assistantIcon"><Sparkles /></div><h2>Подготовимся к защите?</h2>
-            <p>Я изучу материалы этой работы, учту вопросы и заметки и помогу разобраться в сложных моментах.</p>
-            <div className="quickSkills">{skills.map(s => <button key={s.id} disabled={busy || !historyReady} onClick={() => void send(s.prompt, s.id)}><s.icon /><span>{s.name}</span></button>)}</div>
-          </div>}
-          {turns.map((t, i) => <article key={i} className={'studyMessage ' + t.role}>
-            <div className="studyMessageLabel">{t.role === 'user' ? 'Вы' : 'UniCloud'}</div><AnswerText content={t.content} />
-            {t.result?.chart && <StudyChart chart={t.result.chart} />}
-            {t.result?.assessment && <div className="assessment"><strong>{t.result.assessment.topic} · {t.result.assessment.score}%</strong><progress max="100" value={t.result.assessment.score} /><p>{t.result.assessment.feedback}</p></div>}
-            {!!t.result?.sources.length && <div className="aiSources"><strong>Источники</strong>{t.result.sources.map(s => <a key={s.id} href={'/?material=' + encodeURIComponent(s.material_id) + (s.page ? '&page=' + s.page : '')} target="_blank" rel="noreferrer">[{s.id}] {s.title}{s.page ? ' · стр. ' + s.page : ''}</a>)}</div>}
-          </article>)}
-          {busy && <div className="studyMessage assistant aiThinking"><span className="aiPulse" /> Анализирую материалы и готовлю ответ…</div>}
-          {error && <Alert>{error}</Alert>}
-          <div ref={end} />
-        </div>
-        <form className="assistantInput" onSubmit={(e: FormEvent) => { e.preventDefault(); void send(draft) }}>
-          <textarea aria-label="Сообщение наставнику" placeholder="Задайте вопрос или ответьте на вопрос защиты…" value={draft} maxLength={6000} disabled={busy} onChange={e => setDraft(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(draft) } }} />
-          <button className="primary" type="submit" disabled={busy || !historyReady || !draft.trim()} aria-label="Отправить"><Send /></button>
-        </form>
-        <small className="assistantFoot">Ответы ИИ могут содержать ошибки. Проверяйте источники и расчёты.</small>
-      </section>
-    </div>
-  </Modal>
+  async function clear() {
+    if (running.current || !window.confirm('Очистить этот диалог с ИИ?')) return
+    running.current = true
+    setBusy(true)
+    setProblem('')
+    try {
+      const result = await assistantApi(workspaceId).clear(source)
+      setTurns([])
+      setRevision(result.revision)
+    } catch (e) { setProblem(message(e)) }
+    finally { running.current = false; setBusy(false) }
+  }
+
+  return (
+    <section className="studyChatPanel" aria-label="Чат с ИИ">
+      {!!turns.length && <div className="assistantHeader">
+        <span>Диалог</span>
+        <button className="icon" title="Очистить диалог" aria-label="Очистить диалог" disabled={busy} onClick={() => void clear()}>
+          <Trash2 />
+        </button>
+      </div>}
+      <div ref={messages} className="assistantMessages" aria-live="polite">
+        {!turns.length && <div className="assistantWelcome">
+          <div className="assistantIcon"><Sparkles /></div>
+          <h2>Что разобрать по материалу?</h2>
+          <p>Задай вопрос по выбранному материалу.</p>
+          {connected && <div className="quickSkills">{skills.map(s =>
+            <button key={s.id} type="button" className={draft === s.prompt ? 'chosen' : ''}
+              disabled={busy} onClick={() => { setMode(s.id); setDraft(s.prompt); input.current?.focus({ preventScroll: true }) }}>
+              <s.icon /><span>{s.name}</span>
+            </button>,
+          )}</div>}
+        </div>}
+        {pending > 0 && !turns.length && <small>Часть материалов ещё индексируется.</small>}
+        {turns.map((t, i) => <article key={i} className={'studyMessage ' + t.role}>
+          <div className="studyMessageLabel">{t.role === 'user' ? 'Вы' : 'ИИ'}</div><AnswerText content={t.content} />
+          {t.result?.chart && <StudyChart chart={t.result.chart} />}
+          {t.result?.assessment && <div className="assessment"><strong>{t.result.assessment.topic} · {t.result.assessment.score}%</strong>
+            <progress max="100" value={t.result.assessment.score} /><p>{t.result.assessment.feedback}</p></div>}
+          {!!t.result?.sources.length && <div className="aiSources"><strong>Источники</strong>{t.result.sources.map(s =>
+            <a key={s.id} href={'/?material=' + encodeURIComponent(s.material_id) + (s.page ? '&page=' + s.page : '')} target="_blank" rel="noreferrer">
+              [{s.id}] {s.title}{s.page ? ' · стр. ' + s.page : ''}
+            </a>)}</div>}
+        </article>)}
+        {busy && <div className="studyMessage assistant aiThinking"><span className="aiPulse" /> Готовлю ответ…</div>}
+        {problem && <Alert>{problem}</Alert>}
+      </div>
+      <form className="assistantInput" onSubmit={(e: FormEvent) => { e.preventDefault(); void send(draft) }}>
+        <textarea ref={input} aria-label="Сообщение для ИИ" placeholder={connected ? "Напиши вопрос…" : "Подключи ChatGPT в аккаунте"} value={draft} maxLength={6000}
+          disabled={busy || !connected} onChange={e => setDraft(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(draft) }
+          }} />
+        <button className="primary" type="submit" disabled={!connected || busy || !historyReady || !draft.trim()} aria-label="Отправить">
+          <Send />
+        </button>
+      </form>
+      <div className="assistantFoot">{connected ? 'Проверяй важные ответы по источникам.' :
+        chatgpt.loading ? 'Проверяем подключение…' :
+          <button type="button" className="link" onClick={onAccount}>Открыть настройки аккаунта</button>}
+      </div>
+    </section>
+  )
 }

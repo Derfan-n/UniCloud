@@ -351,18 +351,28 @@ kbd {
   min-width: 0;
   text-wrap: balance;
 }
+.headingTitleEnd {
+  display: inline-flex;
+  align-items: flex-end;
+  align-items: last baseline;
+  gap: 0.3em;
+  max-width: 100%;
+}
+.headingTitleWord {
+  min-width: 0;
+  text-wrap: wrap;
+  overflow-wrap: anywhere;
+}
 .heading {
   justify-content: space-between;
   gap: 18px;
 }
-h1 small {
+.headingTitleEnd small {
+  flex: none;
   font-size: 0.53em;
-  vertical-align: middle;
-  display: inline-block;
   font-weight: 500;
   color: #706f6b;
   letter-spacing: -0.02em;
-  margin: 0 0 0.24em 0.2em;
 }
 .tools {
   margin: 25px 0 22px;
@@ -765,7 +775,9 @@ small {
 form input,
 textarea,
 form select,
-.stack input {
+.stack input,
+.studySetup select,
+.aiConnection select {
   display: block;
   border: 1px solid #93918a;
   border-radius: 10px;
@@ -1601,3 +1613,6 @@ canvas:not([hidden]) {
     padding-right: 66px;
   }
 }
+
+.subjectFolderSection { margin-top: 24px; }
+.subjectTools { flex-wrap: wrap; }

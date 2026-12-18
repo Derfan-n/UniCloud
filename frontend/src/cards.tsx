@@ -36,6 +36,7 @@ export function Card({
   open,
   more,
   ownerSelection,
+  withinSubject = false,
   dragStart,
   dragEnd,
 }: {
@@ -47,10 +48,12 @@ export function Card({
   open: () => void
   more: () => void
   ownerSelection?: () => void
+  withinSubject?: boolean
   dragStart?: (event: DragEvent) => void
   dragEnd?: () => void
 }) {
   const format = item.file_type
+  const location = withinSubject ? item.folder_name || 'Без папки' : [item.subject, item.folder_name].filter(Boolean).join(' / ')
   const Icon = format === 'note' ? NotebookPen : format === 'jpg' || format === 'png' ? Image : FileText
   return (
     <article
@@ -67,10 +70,9 @@ export function Card({
         </span>
       </div>
       <div className="desc">
-        <div className="subject">
+        <div className="subject" title={location}>
           <i style={{ background: color(item.subject) }} />
-          {item.subject}
-          {item.folder_name ? ' / ' + item.folder_name : ''}
+          {location}
         </div>
         <h3>{item.title}</h3>
         {item.snippet && <p className="snippet">{item.snippet}</p>}
