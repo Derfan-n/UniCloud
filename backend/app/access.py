@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import re
 import secrets
+from contextlib import contextmanager
 from typing import Annotated
 from uuid import UUID, uuid4
 
@@ -79,9 +80,12 @@ def account_workspace(conn, request: Request):
     ).fetchone()
 
 
-def shared_workspace(conn, request: Request, workspace_id: UUID, *, lock: bool = False):
+def shared_workspace(
+    conn, request: Request, workspace_id: UUID, *,
+    lock: bool = False, scope_folder_id: UUID | None = None,
+):
     query = """
-        SELECT w.id, w.name
+        SELECT w.id, w.name, l.folder_id
         FROM reader_sessions AS s
         JOIN reader_grants AS g ON g.reader_token_hash = s.token_hash
         JOIN share_links AS l ON l.id = g.share_link_id
@@ -89,22 +93,57 @@ def shared_workspace(conn, request: Request, workspace_id: UUID, *, lock: bool =
         WHERE s.token_hash = %s AND s.expires_at > now()
           AND l.workspace_id = %s AND l.revoked_at IS NULL
     """
+    args = [cookie_hash(request, READER_COOKIE), workspace_id]
+    if scope_folder_id is not None:
+        query += " AND (l.folder_id IS NULL OR l.folder_id = %s)"
+        args.append(scope_folder_id)
+    query += " ORDER BY l.id"
     if lock:
-        query += " FOR SHARE OF l, s"
-    return conn.execute(
-        query, (cookie_hash(request, READER_COOKIE), workspace_id)
-    ).fetchone()
+        query += " FOR SHARE OF l"
+    grants = conn.execute(query, args).fetchall()
+    if not grants:
+        return None
+    ids = {grant["folder_id"] for grant in grants}
+    scope = (
+        [scope_folder_id] if scope_folder_id is not None else
+        None if None in ids else sorted(ids)
+    )
+    return {"id": grants[0]["id"], "name": grants[0]["name"], "folder_ids": scope}
 
 
-def workspace_access(request: Request, state: Services, workspace_id: UUID):
+def workspace_access(
+    request: Request, state: Services, workspace_id: UUID,
+    scope_folder_id: UUID | None = None,
+):
     with state.users.connection() as conn:
         own = account_workspace(conn, request)
         if own and own["id"] == workspace_id:
-            return {"id": own["id"], "name": own["name"], "can_edit": True}
-        shared = shared_workspace(conn, request, workspace_id)
-        if shared:
-            return {**shared, "can_edit": False}
-    raise not_found()
+            access = {"id": own["id"], "name": own["name"], "can_edit": True}
+            if scope_folder_id is not None:
+                access["folder_ids"] = [scope_folder_id]
+        else:
+            shared = shared_workspace(
+                conn, request, workspace_id, scope_folder_id=scope_folder_id
+            )
+            if shared is None:
+                raise not_found()
+            access = {**shared, "can_edit": False}
+    scope = access.get("folder_ids")
+    if scope is not None:
+        with state.documents.connection() as conn:
+            active = conn.execute(
+                "SELECT id FROM folders WHERE workspace_id = %s AND id = ANY(%s) ORDER BY id",
+                (workspace_id, scope),
+            ).fetchall()
+        if not active:
+            raise not_found()
+        access["folder_ids"] = [row["id"] for row in active]
+        if len(active) == 1:
+            access["folder_id"] = active[0]["id"]
+    return access
+
+
+WorkspaceAccess = Annotated[dict, Depends(workspace_access)]
 
 
 def owner_access(workspace: Annotated[dict, Depends(workspace_access)]) -> None:
@@ -203,29 +242,71 @@ def me(request: Request, state: Services):
 
 @router.get("/workspaces/{workspace_id}")
 def get_workspace(workspace: Annotated[dict, Depends(workspace_access)]):
-    return workspace
+    return {key: value for key, value in workspace.items() if key != "folder_ids"}
+
+
+def make_share_link(
+    workspace_id: UUID, request: Request, state: Services, folder_id: UUID | None
+):
+    with state.users.connection() as conn:
+        conn.execute(
+            "SELECT id FROM workspaces WHERE id = %s FOR NO KEY UPDATE", (workspace_id,)
+        )
+        with live_share_folder(state, workspace_id, folder_id):
+            share = conn.execute(
+                """
+                SELECT token FROM share_links
+                WHERE workspace_id = %s AND folder_id IS NOT DISTINCT FROM %s
+                  AND revoked_at IS NULL
+                """,
+                (workspace_id, folder_id),
+            ).fetchone()
+            if share is None:
+                share = conn.execute(
+                    "INSERT INTO share_links (id, workspace_id, token, folder_id) VALUES (%s, %s, %s, %s) "
+                    "RETURNING token",
+                    (uuid4(), workspace_id, secrets.token_urlsafe(32), folder_id),
+                ).fetchone()
+            # The folder cannot be removed between validation and link commit.
+            conn.commit()
+    public_url = state.settings.public_base_url or str(request.base_url)
+    return {"url": f"{public_url.rstrip('/')}/share/{share['token']}"}
+
+
+@contextmanager
+def live_share_folder(state: State, workspace_id: UUID, folder_id: UUID | None):
+    if folder_id is None:
+        yield
+        return
+    with state.documents.connection() as conn:
+        if conn.execute(
+            "SELECT 1 FROM folders WHERE workspace_id = %s AND id = %s FOR KEY SHARE",
+            (workspace_id, folder_id),
+        ).fetchone() is None:
+            raise not_found()
+        yield
+
+
+def revoke_link(state: State, workspace_id: UUID, folder_id: UUID | None):
+    with state.users.connection() as conn:
+        conn.execute(
+            "SELECT id FROM workspaces WHERE id = %s FOR NO KEY UPDATE", (workspace_id,)
+        )
+        conn.execute(
+            """
+            UPDATE share_links SET revoked_at = now()
+            WHERE workspace_id = %s AND folder_id IS NOT DISTINCT FROM %s
+              AND revoked_at IS NULL
+            """,
+            (workspace_id, folder_id),
+        )
 
 
 @router.post(
     "/workspaces/{workspace_id}/share-link", dependencies=[Depends(owner_access)]
 )
 def create_share_link(workspace_id: UUID, request: Request, state: Services):
-    with state.users.connection() as conn:
-        conn.execute(
-            "SELECT id FROM workspaces WHERE id = %s FOR NO KEY UPDATE", (workspace_id,)
-        )
-        share = conn.execute(
-            "SELECT token FROM share_links WHERE workspace_id = %s AND revoked_at IS NULL",
-            (workspace_id,),
-        ).fetchone()
-        if share is None:
-            share = conn.execute(
-                "INSERT INTO share_links (id, workspace_id, token) VALUES (%s, %s, %s) "
-                "RETURNING token",
-                (uuid4(), workspace_id, secrets.token_urlsafe(32)),
-            ).fetchone()
-    public_url = state.settings.public_base_url or str(request.base_url)
-    return {"url": f"{public_url.rstrip('/')}/share/{share['token']}"}
+    return make_share_link(workspace_id, request, state, None)
 
 
 @router.delete(
@@ -234,14 +315,26 @@ def create_share_link(workspace_id: UUID, request: Request, state: Services):
     dependencies=[Depends(owner_access)],
 )
 def revoke_share_link(workspace_id: UUID, state: Services):
-    with state.users.connection() as conn:
-        conn.execute(
-            "SELECT id FROM workspaces WHERE id = %s FOR NO KEY UPDATE", (workspace_id,)
-        )
-        conn.execute(
-            "UPDATE share_links SET revoked_at = now() WHERE workspace_id = %s AND revoked_at IS NULL",
-            (workspace_id,),
-        )
+    revoke_link(state, workspace_id, None)
+
+
+@router.post(
+    "/workspaces/{workspace_id}/folders/{folder_id}/share-link",
+    dependencies=[Depends(owner_access)],
+)
+def create_folder_share_link(
+    workspace_id: UUID, folder_id: UUID, request: Request, state: Services
+):
+    return make_share_link(workspace_id, request, state, folder_id)
+
+
+@router.delete(
+    "/workspaces/{workspace_id}/folders/{folder_id}/share-link",
+    status_code=204,
+    dependencies=[Depends(owner_access)],
+)
+def revoke_folder_share_link(workspace_id: UUID, folder_id: UUID, state: Services):
+    revoke_link(state, workspace_id, folder_id)
 
 
 @router.post("/share/{token}/accept")
@@ -250,22 +343,37 @@ def accept_share_link(
 ):
     with state.users.connection() as conn:
         share = conn.execute(
-            "SELECT id, workspace_id FROM share_links WHERE token = %s AND revoked_at IS NULL "
+            "SELECT id, workspace_id, folder_id FROM share_links WHERE token = %s AND revoked_at IS NULL "
             "FOR SHARE",
             (token,),
         ).fetchone()
         if share is None:
             raise not_found()
-        reader = cookie_hash(request, READER_COOKIE)
-        reader_session = conn.execute(
-            "SELECT 1 FROM reader_sessions WHERE token_hash = %s AND expires_at > now() "
-            "FOR KEY SHARE",
-            (reader,),
-        ).fetchone()
-        if reader_session is None:
-            reader = start_session(conn, response, state)
-        conn.execute(
-            "INSERT INTO reader_grants VALUES (%s, %s) ON CONFLICT DO NOTHING",
-            (reader, share["id"]),
-        )
-    return {"workspace_id": share["workspace_id"]}
+        with live_share_folder(state, share["workspace_id"], share["folder_id"]):
+            reader = cookie_hash(request, READER_COOKIE)
+            reader_session = conn.execute(
+                "SELECT 1 FROM reader_sessions WHERE token_hash = %s AND expires_at > now() "
+                "FOR UPDATE",
+                (reader,),
+            ).fetchone()
+            if reader_session is None:
+                reader = start_session(conn, response, state)
+            # Open the scope of this particular link, not a union with a link
+            # previously opened in the same browser. Other workspaces stay signed in.
+            conn.execute(
+                """
+                DELETE FROM reader_grants AS g USING share_links AS l
+                WHERE g.share_link_id = l.id AND g.reader_token_hash = %s
+                  AND l.workspace_id = %s AND l.id <> %s
+                """,
+                (reader, share["workspace_id"], share["id"]),
+            )
+            conn.execute(
+                "INSERT INTO reader_grants VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                (reader, share["id"]),
+            )
+            conn.commit()
+    return {
+        "workspace_id": share["workspace_id"],
+        **({"folder_id": share["folder_id"]} if share["folder_id"] is not None else {}),
+    }

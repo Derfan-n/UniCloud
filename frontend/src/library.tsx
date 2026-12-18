@@ -9,6 +9,9 @@ import {
   Eye,
   Files,
   Folder,
+  FolderInput,
+  FolderPlus,
+  Move,
   Keyboard,
   LayoutGrid,
   LibraryBig,
@@ -34,6 +37,10 @@ import {
   workspace,
   type Account,
   type Hit,
+  type Folder as FolderData,
+  type FolderHit,
+  type Proposal,
+  type OrganizationAction,
   type ImportResult,
   type Material,
   type Named,
@@ -44,6 +51,17 @@ import { Auth, MaterialForm, ImportStatus, NameForm, Share, type CopyItem } from
 import { Card, type Entry, Status } from './cards'
 import { Cat, color, Cover } from './art'
 import { Viewer } from './viewer'
+import {
+  FolderName,
+  FolderTile,
+  MoveDrop,
+  MoveForm,
+  Proposals,
+  ProposalStrip,
+  droppedMaterials,
+  isFolderDrag,
+  startFolderDrag,
+} from './folders'
 
 const pages = [
   ['all', 'Все материалы', LibraryBig],
@@ -68,9 +86,29 @@ type Dialog =
   | 'help'
   | 'view'
   | 'nav'
+  | 'folderNew'
+  | 'folderEdit'
+  | 'folderActions'
+  | 'folderDelete'
+  | 'folderShare'
+  | 'move'
+  | 'drop'
+  | 'proposals'
   | null
-type Props = { user: Account | null; id: string; login: (u: Account) => void }
-type Data = { info: Workspace; subjects: Named[]; tags: Named[]; materials: Material[] }
+type Props = { user: Account | null; id: string; scope?: string; login: (u: Account) => void }
+type Selection = CopyItem & { origin?: Pick<Material, 'subject_id' | 'folder_id'> }
+
+function sameLocation(a: Pick<Material, 'subject_id' | 'folder_id'>, b: Material) {
+  return a.subject_id === b.subject_id && (a.folder_id ?? null) === (b.folder_id ?? null)
+}
+
+type Data = {
+  info: Workspace
+  subjects: Named[]
+  tags: Named[]
+  materials: Material[]
+  folders: FolderData[]
+}
 function useIds(key: string) {
   const [ids, set] = useState<string[]>(() => {
     try {
@@ -94,8 +132,8 @@ function useIds(key: string) {
   ] as const
 }
 
-export function Library({ user, id, login }: Props) {
-  const client = useMemo(() => workspace(id), [id])
+export function Library({ user, id, scope, login }: Props) {
+  const client = useMemo(() => workspace(id, scope), [id, scope])
   const [data, setData] = useState<Data>()
   const [fatal, setFatal] = useState('')
   const [dialog, show] = useState<Dialog>(deepLink ? 'view' : null)
@@ -104,6 +142,13 @@ export function Library({ user, id, login }: Props) {
   const [tab, setTab] = useState<string>(
     user?.workspace_id === id && params.get('view') === 'imported' ? 'imported' : 'all',
   )
+  const [folder, setFolder] = useState('')
+  const [activeActionFolder, setActiveActionFolder] = useState<FolderData>()
+  const [toMove, setToMove] = useState<Material[]>([])
+  const [dropTarget, setDropTarget] = useState<FolderData | null>(null)
+  const [dragging, setDragging] = useState(false)
+  const [latest, setLatest] = useState<string>()
+  const [recommendations, setRecommendations] = useState<{ subject: string; items: Proposal[] }>()
   const [tag, setTag] = useState('')
   const [format, setFormat] = useState('')
   const [sort, setSort] = useState('')
@@ -111,16 +156,28 @@ export function Library({ user, id, login }: Props) {
   const [input, type] = useState('')
   const q = input.trim()
   const search = useRef<HTMLInputElement>(null)
-  const [found, setFound] = useState<{ query: string; items: Hit[]; error?: string }>()
-  const [selected, select] = useState<CopyItem[]>([])
+  const [found, setFound] = useState<{
+    query: string
+    items: Hit[]
+    folders?: FolderHit[]
+    error?: string
+  }>()
+  const [selected, select] = useState<Selection[]>([])
   const [batch, setBatch] = useState<CopyItem[]>([])
+  const [batchFolder, setBatchFolder] = useState<string>()
   const [results, setResults] = useState<ImportResult[]>()
   const [stars, setStars] = useIds('polka/stars/' + id)
   const [recent, setRecent] = useIds('polka/recent/' + id)
   const [notice, notify] = useState('')
   const [revision, reload] = useState(0)
   const { busy, run, error, setError } = useTask()
-  const guest = !data?.info.can_edit
+  const pinned = scope || data?.info.folder_id
+  const guest = !!pinned || !data?.info.can_edit
+  const activeFolder = data?.folders.find((f) => f.id === (pinned || folder))
+  const subjectID = activeFolder?.subject_id || tab
+  const currentSubject = data?.subjects.find((s) => s.id === subjectID)
+  const proposalSubject = !guest && !q && !activeFolder ? currentSubject?.id : undefined
+  const proposals = recommendations?.subject === proposalSubject ? (recommendations?.items ?? []) : []
   const materials = data?.materials || []
   const pending = materials.some((m) => m.status === 'pending')
   function close() {
@@ -134,6 +191,8 @@ export function Library({ user, id, login }: Props) {
       history.replaceState(null, '', next === 'imported' ? '/?view=imported' : location.pathname)
     }
     setTab(next)
+    setFolder('')
+    select([])
     type('')
     setTag('')
     setFormat('')
@@ -156,15 +215,27 @@ export function Library({ user, id, login }: Props) {
       client.subjects(signal),
       client.tags(signal),
       client.materials(signal),
+      client.folders(signal),
     ])
-      .then(([info, subjects, tags, materials]) => {
-        if (!signal.aborted) setData({ info, subjects, tags, materials })
+      .then(([info, subjects, tags, materials, folders]) => {
+        if (signal.aborted) return
+        setData({ info, subjects, tags, materials, folders })
+        // A refresh may also pick up moves or deletions from another tab.
+        if (info.can_edit && !scope && !info.folder_id) {
+          const rows = new Map(materials.map((m) => [m.id, m]))
+          select((previous) =>
+            previous.filter(({ id, origin }) => {
+              const row = rows.get(id)
+              return row && origin && sameLocation(origin, row)
+            }),
+          )
+        }
       })
       .catch((e) => {
         if (!signal.aborted) fail(e)
       })
     return () => controller.abort()
-  }, [client, revision, user])
+  }, [client, revision, user, scope])
   useEffect(() => {
     if (!data) return
     const timer = setTimeout(
@@ -180,6 +251,19 @@ export function Library({ user, id, login }: Props) {
     }
   }, [data, pending, guest])
   useEffect(() => {
+    if (!proposalSubject) return
+    const controller = new AbortController()
+    void client
+      .proposals(proposalSubject, controller.signal)
+      .then((items) => {
+        if (!controller.signal.aborted) setRecommendations({ subject: proposalSubject, items })
+      })
+      .catch(() => {
+        /* Manual organization remains available. */
+      })
+    return () => controller.abort()
+  }, [proposalSubject, client, revision])
+  useEffect(() => {
     if (!q) {
       setFound(undefined)
       return
@@ -190,7 +274,8 @@ export function Library({ user, id, login }: Props) {
         client
           .search(q, controller.signal)
           .then((result) => {
-            if (!controller.signal.aborted) setFound({ query: q, items: result.items })
+            if (!controller.signal.aborted)
+              setFound({ query: q, items: result.items, folders: result.folders })
           })
           .catch((e) => {
             if (!controller.signal.aborted) {
@@ -208,7 +293,10 @@ export function Library({ user, id, login }: Props) {
   useEffect(() => {
     function shortcut(e: KeyboardEvent) {
       if (dialog) return
-      const writing = e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement
+      const writing =
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLSelectElement ||
+        e.target instanceof HTMLTextAreaElement
       if ((e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey)) || (!writing && e.key === '/')) {
         e.preventDefault()
         search.current?.focus()
@@ -240,22 +328,35 @@ export function Library({ user, id, login }: Props) {
       </main>
     )
   if (!data) return <Loading />
-  const { subjects, tags, info } = data
-  const subject = nameOf(subjects, tab)
-  const title = q ? 'Результаты поиска' : subject || pages.find((p) => p[0] === tab)?.[1] || ''
+  const { subjects, tags, info, folders } = data
+  const subject = currentSubject?.name || ''
+  const title = q
+    ? 'Результаты поиска'
+    : activeFolder?.name || subject || pages.find((p) => p[0] === tab)?.[1] || ''
+  const folderById = new Map(folders.map((f) => [f.id, f]))
+  const subjectFolders = currentSubject ? folders.filter((f) => f.subject_id === currentSubject.id) : []
+  const visibleFolders: FolderHit[] = q
+    ? found?.query === q
+      ? (found.folders ?? [])
+      : []
+    : !pinned && (!activeFolder || dragging)
+      ? subjectFolders.filter((f) => f.id !== activeFolder?.id).map((f) => ({ ...f, subject: '' }))
+      : []
   const all = materials.map((m) => ({
     ...m,
     subject: nameOf(subjects, m.subject_id),
+    folder_name: m.folder_id ? folderById.get(m.folder_id)?.name : undefined,
     tag: m.tag_id ? nameOf(tags, m.tag_id) : '',
   }))
   const byId = new Map(all.map((m) => [m.id, m]))
   const matches: Entry[] = q
     ? (found?.items || []).map((h) => ({ tag: '', ...byId.get(h.material_id), ...h, id: h.material_id }))
     : all.filter((m) => {
+        if (activeFolder) return m.folder_id === activeFolder.id
         if (tab === 'imported') return m.is_imported
         if (tab === 'stars') return stars.includes(m.id)
         if (tab === 'recent') return recent.includes(m.id)
-        return !subject || m.subject_id === tab
+        return !currentSubject || (m.subject_id === currentSubject.id && !m.folder_id)
       })
   const items = matches.filter((m) => {
     const tagId = byId.get(m.id)?.tag_id
@@ -263,7 +364,98 @@ export function Library({ user, id, login }: Props) {
   })
   if (sort === 'title') items.sort((a, b) => a.title.localeCompare(b.title, 'ru', { numeric: true }))
   else if (!q && tab === 'recent') items.sort((a, b) => recent.indexOf(a.id) - recent.indexOf(b.id))
+  const headingCount =
+    !q && currentSubject && !activeFolder && !tag && !format
+      ? materials.filter((m) => m.subject_id === currentSubject.id).length
+      : items.length + (q ? visibleFolders.length : 0)
   const waiting = q && found?.query !== q
+  function goFolder(item: FolderData) {
+    reset(item.subject_id)
+    setFolder(item.id)
+  }
+  function handleFolder(item: FolderData) {
+    setActiveActionFolder(item)
+    show('folderActions')
+  }
+  function chooseOwner(item: Entry) {
+    const row = byId.get(item.id)
+    if (!row) return
+    if (selected.some((c) => c.id === item.id)) {
+      select(selected.filter((c) => c.id !== item.id))
+    } else if (selected.length >= 100) notify('За раз можно переместить до 100 материалов.')
+    else if (selected.length && byId.get(selected[0].id)?.subject_id !== row.subject_id)
+      notify('Для переноса выберите материалы из одного предмета.')
+    else {
+      const origin = { subject_id: row.subject_id, folder_id: row.folder_id }
+      select([...selected, { id: item.id, title: item.title, origin }])
+    }
+  }
+  function unselect(ids: string[]) {
+    const changed = new Set(ids)
+    select((previous) => previous.filter((item) => !changed.has(item.id)))
+  }
+  function chosenRows(copies: CopyItem[]) {
+    return copies.flatMap((c) => {
+      const item = byId.get(c.id)
+      return item ? [item] : []
+    })
+  }
+  function beginMove(copies: CopyItem[]) {
+    const rows = chosenRows(copies)
+    if (!rows.length) return
+    setToMove(rows)
+    show('move')
+  }
+  function beginDrop(ids: string[], destination: FolderData | null) {
+    setDragging(false)
+    if (guest || !ids.length) return
+    const rows = ids.flatMap((id) => {
+      const item = byId.get(id)
+      return item ? [item] : []
+    })
+    const targetSubject = destination?.subject_id || currentSubject?.id
+    if (
+      rows.length !== ids.length ||
+      !targetSubject ||
+      rows.some((row) => row.subject_id !== targetSubject)
+    ) {
+      notify('Перемещать можно только внутри одного предмета.')
+      return
+    }
+    const different = rows.filter((m) => (m.folder_id ?? null) !== (destination?.id ?? null))
+    if (different.length) {
+      setToMove(different)
+      setDropTarget(destination)
+      show('drop')
+    }
+  }
+  function finishMove() {
+    select([])
+    close()
+    notify('Материалы перемещены')
+    refresh()
+  }
+  async function organize(proposalId: string, action: OrganizationAction) {
+    if (!proposalSubject) return
+    await client.organize(proposalSubject, proposalId, action)
+    setRecommendations((previous) =>
+      previous
+        ? {
+            ...previous,
+            items:
+              action.action === 'snooze'
+                ? previous.items.map((p) => (p.id === proposalId ? { ...p, snoozed: true } : p))
+                : previous.items.filter((p) => p.id !== proposalId),
+          }
+        : previous,
+    )
+    if (action.action !== 'snooze') setLatest(undefined)
+    if (action.action === 'accept') {
+      unselect(action.material_ids ?? proposals.find((p) => p.id === proposalId)?.material_ids ?? [])
+      notify('Материалы перемещены')
+    }
+    refresh()
+  }
   function toggle(item: Entry) {
     if (guest) {
       if (selected.some((c) => c.id === item.id)) select(selected.filter((c) => c.id !== item.id))
@@ -278,9 +470,10 @@ export function Library({ user, id, login }: Props) {
   }
 
   // Start the POST from the user's action (or the login callback), never from a render effect.
-  function save(copies: CopyItem[], account = user) {
-    if (!copies.length || busy) return
+  function save(copies: CopyItem[], account = user, folderId?: string) {
+    if ((!copies.length && !folderId) || busy) return
     setBatch(copies)
+    setBatchFolder(folderId)
     setResults(undefined)
     if (!account) {
       show('saveAuth')
@@ -290,7 +483,10 @@ export function Library({ user, id, login }: Props) {
     void run(async () => {
       try {
         const ids = copies.map((item) => item.id)
-        const response = await workspace(account.workspace_id).save(id, ids)
+        const destination = workspace(account.workspace_id)
+        const response = folderId
+          ? await destination.saveFolder(id, folderId, pinned ?? undefined)
+          : await destination.save(id, ids, pinned ?? undefined)
         setResults(response.items)
         const saved = new Set(response.items.map((row) => row.source_material_id))
         select((previous) => previous.filter((item) => !saved.has(item.id)))
@@ -307,7 +503,7 @@ export function Library({ user, id, login }: Props) {
     if (account.workspace_id === id) {
       select([])
       close()
-    } else if (dialog === 'saveAuth') save(batch, account)
+    } else if (dialog === 'saveAuth') save(batch, account, batchFolder)
     else close()
   }
   function edit(item: Entry) {
@@ -325,6 +521,16 @@ export function Library({ user, id, login }: Props) {
       d && !d.subjects.some((old) => old.id === s.id) ? { ...d, subjects: [...d.subjects, s] } : d,
     )
   }
+  function addFolder(item: FolderData) {
+    setData((d) => d && { ...d, folders: [...d.folders.filter((f) => f.id !== item.id), item] })
+  }
+  function saveFullFolder(item: FolderData) {
+    save(
+      materials.filter((m) => m.folder_id === item.id).map((m) => ({ id: m.id, title: m.title })),
+      user,
+      item.id,
+    )
+  }
   // Saving an unselected card leaves the other checkmarks intact.
   const menuBatch =
     current && !selected.some((c) => c.id === current.id)
@@ -333,40 +539,44 @@ export function Library({ user, id, login }: Props) {
   const sidebar = (
     <>
       <nav aria-label="Библиотека">
-        {pages
-          .filter((p) => !guest || p[0] === 'all')
-          .map(([key, label, Icon]) => (
+        {!pinned &&
+          pages
+            .filter((p) => !guest || p[0] === 'all')
+            .map(([key, label, Icon]) => (
+              <button
+                key={key}
+                className={key === 'imported' ? 'copiesNav' : undefined}
+                aria-current={tab === key && !q ? 'page' : undefined}
+                onClick={() => reset(key)}
+              >
+                <Icon />
+                {label}
+              </button>
+            ))}
+        {!pinned && (
+          <div className="subHead">
+            Предметы
+            {!guest && (
+              <button className="icon" aria-label="Создать предмет" onClick={() => show('subject')}>
+                <Plus />
+              </button>
+            )}
+          </div>
+        )}
+        {!pinned &&
+          subjects.map((s) => (
             <button
-              key={key}
-              className={key === 'imported' ? 'copiesNav' : undefined}
-              aria-current={tab === key && !q ? 'page' : undefined}
-              onClick={() => reset(key)}
+              key={s.id}
+              aria-current={tab === s.id && !q ? 'page' : undefined}
+              onClick={() => reset(s.id)}
+              title={s.name}
             >
-              <Icon />
-              {label}
+              <Folder fill={color(s.name)} color={color(s.name)} />
+              <span>{s.name}</span>
+              <small>{materials.filter((m) => m.subject_id === s.id).length}</small>
             </button>
           ))}
-        <div className="subHead">
-          Предметы
-          {!guest && (
-            <button className="icon" aria-label="Создать предмет" onClick={() => show('subject')}>
-              <Plus />
-            </button>
-          )}
-        </div>
-        {subjects.map((s) => (
-          <button
-            key={s.id}
-            aria-current={tab === s.id && !q ? 'page' : undefined}
-            onClick={() => reset(s.id)}
-            title={s.name}
-          >
-            <Folder fill={color(s.name)} color={color(s.name)} />
-            <span>{s.name}</span>
-            <small>{materials.filter((m) => m.subject_id === s.id).length}</small>
-          </button>
-        ))}
-        {!subjects.length && !guest && (
+        {!subjects.length && !guest && !pinned && (
           <button onClick={() => show('subject')}>
             <Plus />
             Новый предмет
@@ -492,11 +702,49 @@ export function Library({ user, id, login }: Props) {
               {info.name} · Только чтение
             </div>
           )}
+          {activeFolder && !pinned && !q && (
+            <div className="folderTrail">
+              <button className="link" onClick={() => reset(activeFolder.subject_id)}>
+                <ArrowLeft />
+                {subject}
+              </button>
+              <span aria-hidden="true">/</span>
+              <span>{activeFolder.name}</span>
+            </div>
+          )}
           <div className="heading">
             <h1>
-              {title} {!waiting && !found?.error && <small>{items.length}</small>}
+              {title} {!waiting && (!q || !found?.error) && <small>{headingCount}</small>}
             </h1>
-            {guest ? saveBtn : create}
+            <div className="folderButtons">
+              {!q &&
+                (activeFolder ? (
+                  guest ? (
+                    <button
+                      className="outline"
+                      disabled={!activeFolder.material_count || busy}
+                      onClick={() => saveFullFolder(activeFolder)}
+                    >
+                      <BookmarkPlus />
+                      Сохранить папку
+                    </button>
+                  ) : (
+                    <button className="outline" onClick={() => handleFolder(activeFolder)}>
+                      <Folder />
+                      Действия папки
+                    </button>
+                  )
+                ) : (
+                  !guest &&
+                  currentSubject && (
+                    <button className="outline" onClick={() => show('folderNew')}>
+                      <FolderPlus />
+                      Новая папка
+                    </button>
+                  )
+                ))}
+              {guest ? saveBtn : create}
+            </div>
           </div>
           {guest && (
             <div className="selection">
@@ -509,6 +757,26 @@ export function Library({ user, id, login }: Props) {
                 'Выберите материалы, которые хотите сохранить в свою базу.'
               )}
             </div>
+          )}
+          {!guest && selected.length > 0 && (
+            <div className="selection folderButtons">
+              <button className="outline" onClick={() => beginMove(selected)}>
+                <FolderInput />
+                Переместить выбранные ({selected.length})
+              </button>
+              <button className="link" onClick={() => select([])}>
+                <X />
+                Снять выбор
+              </button>
+            </div>
+          )}
+          {proposalSubject && (
+            <ProposalStrip
+              proposals={proposals}
+              latestMaterial={latest}
+              submit={organize}
+              open={() => show('proposals')}
+            />
           )}
           <div className="tools">
             <Picker
@@ -547,6 +815,45 @@ export function Library({ user, id, login }: Props) {
               {view(true)}
             </div>
           </div>
+          {visibleFolders.length > 0 && (
+            <section className="folderSection" aria-label="Папки">
+              <h2>{dragging && activeFolder ? 'Другие папки предмета' : 'Папки'}</h2>
+              <div className={'folderGrid ' + (list ? 'folderList' : '')}>
+                {visibleFolders.map((item) => (
+                  <FolderTile
+                    key={item.id}
+                    folder={item}
+                    subject={item.subject}
+                    open={() => goFolder(item)}
+                    actions={() => handleFolder(item)}
+                    drop={!guest && !q ? (ids) => beginDrop(ids, item) : undefined}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+          {!guest && dragging && currentSubject && (
+            <div
+              className="folderDrop"
+              onDragOver={(event) => {
+                if (isFolderDrag(event)) {
+                  event.preventDefault()
+                  event.dataTransfer.dropEffect = 'move'
+                }
+              }}
+              onDrop={(event) => {
+                if (isFolderDrag(event)) {
+                  event.preventDefault()
+                  beginDrop(droppedMaterials(event), null)
+                }
+              }}
+            >
+              <Move />В предмет, без папки
+            </div>
+          )}
+          {!q && currentSubject && !activeFolder && (visibleFolders.length > 0 || items.length > 0) && (
+            <h2 className="folderSectionTitle">Остальные материалы</h2>
+          )}
           {waiting ? (
             <Loading label="Ищем по всей базе…" />
           ) : q && found?.error ? (
@@ -566,6 +873,21 @@ export function Library({ user, id, login }: Props) {
                   selected={selected.some((c) => c.id === item.id)}
                   toggle={() => toggle(item)}
                   open={() => open(item)}
+                  ownerSelection={guest ? undefined : () => chooseOwner(item)}
+                  dragStart={
+                    !guest && currentSubject && !q
+                      ? (event) => {
+                          startFolderDrag(
+                            event,
+                            selected.some((c) => c.id === item.id)
+                              ? selected.map((c) => c.id)
+                              : [item.id],
+                          )
+                          setDragging(true)
+                        }
+                      : undefined
+                  }
+                  dragEnd={() => setDragging(false)}
                   more={() => {
                     focus(item)
                     show('actions')
@@ -573,7 +895,7 @@ export function Library({ user, id, login }: Props) {
                 />
               ))}
             </div>
-          ) : q || tag || format ? (
+          ) : q && visibleFolders.length ? null : q || tag || format ? (
             <Empty title="Ничего не найдено">
               <p>Попробуйте другие слова или измените фильтры.</p>
               <button className="outline" onClick={() => reset(tab)}>
@@ -592,7 +914,7 @@ export function Library({ user, id, login }: Props) {
             <Empty title="Нет недавних материалов">
               <p>Здесь появятся материалы, которые вы открывали в этом браузере.</p>
             </Empty>
-          ) : !guest && !materials.length ? (
+          ) : !guest && !materials.length && !currentSubject ? (
             <section className="starter">
               <div className="fan">
                 <Cover name="Физика" />
@@ -610,7 +932,15 @@ export function Library({ user, id, login }: Props) {
               </button>
             </section>
           ) : (
-            <Empty title={subject ? 'В этом предмете пока пусто' : 'Здесь пока нет материалов'}>
+            <Empty
+              title={
+                activeFolder
+                  ? 'В этой папке пока пусто'
+                  : subject
+                    ? 'Вне папок пока нет материалов'
+                    : 'Здесь пока нет материалов'
+              }
+            >
               {!guest && (
                 <p>Добавьте файл или напишите заметку. Предмет можно создать при добавлении.</p>
               )}
@@ -685,7 +1015,11 @@ export function Library({ user, id, login }: Props) {
       {dialog === 'actions' && current && (
         <Modal title={current.title} close={close} busy={busy}>
           <div className="actions">
-            <p>{[current.subject, cap(current.tag), current.author].filter(Boolean).join(' · ')}</p>
+            <p>
+              {[current.subject, current.folder_name, cap(current.tag), current.author]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
             <Status item={current} />
             <Alert>{error}</Alert>
             <button disabled={busy} onClick={() => open(current)}>
@@ -693,7 +1027,7 @@ export function Library({ user, id, login }: Props) {
               Открыть
             </button>
             {current.file_type !== 'note' && (
-              <a href={current.open_url} download>
+              <a href={client.scoped(current.open_url)} download>
                 <Download />
                 Скачать {formats[current.file_type]}
               </a>
@@ -708,6 +1042,10 @@ export function Library({ user, id, login }: Props) {
                 <button disabled={busy} onClick={() => edit(current)}>
                   <Pencil />
                   Изменить
+                </button>
+                <button disabled={busy} onClick={() => beginMove(menuBatch)}>
+                  <FolderInput />
+                  Переместить в папку
                 </button>
                 <button disabled={busy} onClick={() => show('delete')}>
                   <Trash2 />
@@ -724,12 +1062,119 @@ export function Library({ user, id, login }: Props) {
           results={results}
           busy={busy}
           error={error}
-          retry={() => save(batch)}
+          retry={() => save(batch, user, batchFolder)}
           close={close}
         />
       )}
+      {dialog === 'folderActions' && activeActionFolder && (
+        <Modal title={activeActionFolder.name} close={close} busy={busy}>
+          <div className="actions">
+            <button onClick={() => goFolder(activeActionFolder)}>
+              <Folder />
+              Открыть папку
+            </button>
+            {guest ? (
+              <button
+                disabled={busy || !activeActionFolder.material_count}
+                onClick={() => saveFullFolder(activeActionFolder)}
+              >
+                <BookmarkPlus />
+                Сохранить папку
+              </button>
+            ) : (
+              <>
+                <button onClick={() => show('folderEdit')}>
+                  <Pencil />
+                  Переименовать папку
+                </button>
+                <button onClick={() => show('folderShare')}>
+                  <Link2 />
+                  Поделиться папкой
+                </button>
+                <button onClick={() => show('folderDelete')}>
+                  <Trash2 />
+                  Удалить папку
+                </button>
+              </>
+            )}
+          </div>
+        </Modal>
+      )}
       {!guest && (
         <>
+          {dialog === 'folderNew' && currentSubject && (
+            <FolderName
+              close={close}
+              save={async (name) => {
+                addFolder(await client.createFolder(currentSubject.id, name))
+                refresh()
+              }}
+            />
+          )}
+          {dialog === 'folderEdit' && activeActionFolder && (
+            <FolderName
+              folder={activeActionFolder}
+              close={close}
+              save={async (name) => {
+                addFolder(await client.renameFolder(activeActionFolder.id, name))
+                refresh()
+              }}
+            />
+          )}
+          {dialog === 'folderDelete' && activeActionFolder && (
+            <Modal title="Удалить папку?" close={close} busy={busy}>
+              <p>
+                Папка «{activeActionFolder.name}» исчезнет. Все материалы останутся в предмете, а ссылка
+                на папку перестанет действовать.
+              </p>
+              <Alert>{error}</Alert>
+              <div className="actions">
+                <button disabled={busy} onClick={close}>
+                  Отмена
+                </button>
+                <button
+                  className="primary"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => {
+                      await client.removeFolder(activeActionFolder.id)
+                      if (activeFolder?.id === activeActionFolder.id)
+                        reset(activeActionFolder.subject_id)
+                      else close()
+                      refresh()
+                      notify('Папка удалена, материалы сохранены')
+                    })
+                  }
+                >
+                  Удалить папку
+                </button>
+              </div>
+            </Modal>
+          )}
+          {dialog === 'folderShare' && activeActionFolder && (
+            <Share client={client} folder={activeActionFolder} close={close} />
+          )}
+          {dialog === 'move' && toMove.length > 0 && (
+            <MoveForm
+              client={client}
+              materials={toMove}
+              folders={folders.filter((f) => f.subject_id === toMove[0].subject_id)}
+              close={close}
+              done={finishMove}
+            />
+          )}
+          {dialog === 'drop' && toMove.length > 0 && (
+            <MoveDrop
+              client={client}
+              items={toMove}
+              destination={dropTarget}
+              close={close}
+              done={finishMove}
+            />
+          )}
+          {dialog === 'proposals' && proposalSubject && (
+            <Proposals proposals={proposals} materials={materials} submit={organize} close={close} />
+          )}
           {dialog === 'tag' && (
             <NameForm
               title="Новый тег"
@@ -767,21 +1212,29 @@ export function Library({ user, id, login }: Props) {
               tags={tags}
               initialTag={tag === 'untagged' ? '' : tag}
               onTag={addTag}
-              initial={subject ? tab : ''}
+              initial={currentSubject?.id ?? ''}
+              initialFolder={activeFolder?.id}
+              folders={folders}
+              onFolder={addFolder}
               onSubject={addSubject}
               close={close}
               done={(item) => {
                 if (dialog === 'edit') {
-                  setData((d) =>
-                    d && {
-                      ...d,
-                      materials: d.materials.map((m) => (m.id === item.id ? item : m)),
-                    },
+                  if (editing && !sameLocation(editing, item)) unselect([item.id])
+                  setData(
+                    (d) =>
+                      d && {
+                        ...d,
+                        materials: d.materials.map((m) => (m.id === item.id ? item : m)),
+                      },
                   )
                   close()
                   notify('Изменения сохранены')
                 } else {
-                  reset(subject ? item.subject_id : 'all')
+                  const justAddedFolder = item.folder_id ? folderById.get(item.folder_id) : undefined
+                  if (justAddedFolder) goFolder(justAddedFolder)
+                  else reset(item.subject_id)
+                  setLatest(item.folder_id ? undefined : item.id)
                   notify('Материал добавлен')
                 }
                 refresh()
@@ -802,6 +1255,7 @@ export function Library({ user, id, login }: Props) {
                   onClick={() =>
                     void run(async () => {
                       await client.remove(current.id)
+                      unselect([current.id])
                       close()
                       refresh()
                       notify('Материал удалён')

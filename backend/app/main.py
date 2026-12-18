@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
-from . import access, materials
+from . import access, folders, materials, organization
 from .config import Settings
 from .errors import install_error_handlers
 from .state import State
@@ -50,6 +50,8 @@ def create_app(
     app = FastAPI(title="Учебная база знаний · Backend", lifespan=lifespan)
     app.include_router(access.router)
     app.include_router(materials.router)
+    app.include_router(folders.router)
+    app.include_router(organization.router)
     install_error_handlers(app)
 
     @app.middleware("http")

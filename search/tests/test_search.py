@@ -1,5 +1,6 @@
 import os
 from io import BytesIO
+from pathlib import Path
 from threading import Event
 from time import monotonic, sleep
 from uuid import uuid4
@@ -442,8 +443,6 @@ def test_surname_inflection_with_other_materials(services):
     ],
 )
 def test_pdf_prose_routes_paraphrases_to_relevant_pages(services, question, expected_page):
-    from pathlib import Path
-
     owner = services.owner
     base, subject = register(owner)
     path = Path(__file__).resolve().parents[2] / "examples" / "signals.pdf"
@@ -531,3 +530,49 @@ def test_failed_pdf_refresh_preserves_fragments_and_search_status(services):
             assert conn.execute(
                 "SELECT 1 FROM search_index.jobs WHERE workspace_id=%s AND material_id=%s", key
             ).fetchone() is None
+
+
+def test_real_folder_search_revalidates_current_membership_and_content(services):
+    owner = services.owner
+    base, subject = register(owner)
+    folder = owner.post(
+        base + "/folders", json={"subject_id": subject, "name": "ЛР4"}
+    ).raise_for_status().json()
+    path = Path(__file__).resolve().parents[2] / "examples" / "signals.pdf"
+    material = create(owner, base, subject, title="Методичка", file=(path.name, path.read_bytes()))
+    card_status(owner, base, material)
+    root = f"{base}/materials/{material}"
+    owner.patch(root, json={"folder_id": folder["id"]}).raise_for_status()
+    found = owner.get(base + "/search", params={"q":"ЛР4"}).raise_for_status().json()
+    assert [f["id"] for f in found["folders"]] == [folder["id"]]
+    assert material in {hit["material_id"] for hit in found["items"]}
+    hit = next(h for h in public_search(owner, base, "преобразование Фурье") if h["material_id"] == material)
+    assert hit["page"] == 2 and hit["folder_id"] == folder["id"]
+    owner.delete(f"{base}/folders/{folder['id']}").raise_for_status()
+    found = owner.get(base + "/search", params={"q":"ЛР4"}).raise_for_status().json()
+    assert found["folders"] == []
+    hit = next(h for h in public_search(owner, base, "преобразование Фурье") if h["material_id"] == material)
+    assert hit["page"] == 2 and hit["folder_id"] is None
+
+
+def test_real_scoped_search_keeps_ranking_within_visible_folder(services):
+    from fastapi.testclient import TestClient
+
+    owner = services.owner
+    base, subject = register(owner)
+    fid = owner.post(base + "/folders", json={"subject_id":subject,"name":"Схемы"}).raise_for_status().json()["id"]
+    shared = create(owner, base, subject, note="Синхротрон и магнитное поле", title="Синхротрон")
+    hidden = create(owner, base, subject, note="Настройка компенсатора синхротрона", title="Синхротрон: настройка")
+    for item in (shared, hidden):
+        card_status(owner, base, item)
+    assert {h["material_id"] for h in public_search(owner, base, "Синхротрон")} == {shared, hidden}
+    owner.patch(f"{base}/materials/{shared}", json={"folder_id":fid}).raise_for_status()
+    href = owner.post(f"{base}/folders/{fid}/share-link").raise_for_status().json()["url"]
+    token = href.rsplit("/", 1)[-1]
+    guest = TestClient(owner.app)
+    guest.post(f"/api/share/{token}/accept").raise_for_status()
+    assert {h["material_id"] for h in public_search(guest, base, "Синхротрон")} == {shared}
+    owner.patch(f"{base}/materials/{shared}", json={"folder_id":None}).raise_for_status()
+    assert public_search(guest, base, "Синхротрон") == []
+    assert guest.get(f"{base}/materials/{hidden}").status_code == 404
+    guest.close()
