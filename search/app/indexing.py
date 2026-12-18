@@ -22,7 +22,8 @@ NEXT_JOB = """
     FROM search_index.jobs AS j
     JOIN public.materials AS m ON (m.workspace_id, m.id) = (j.workspace_id, j.material_id)
     JOIN public.subjects AS s ON (s.workspace_id, s.id) = (m.workspace_id, m.subject_id)
-    JOIN public.tags AS t ON t.id = m.tag_id
+    LEFT JOIN public.tags AS t ON t.id = m.tag_id
+      AND (t.workspace_id = m.workspace_id OR t.workspace_id IS NULL)
     ORDER BY j.queued_at, j.generation LIMIT 1
     """
 

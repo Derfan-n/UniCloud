@@ -37,15 +37,31 @@ def workspace_id(base):
     return base.rsplit("/", 1)[-1]
 
 
-def create(client, base, subject_id, *, file=None, note=None, title="Учебный материал"):
+def create_tag(client, base, name):
+    response = client.post(base + "/tags", json={"name": name})
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def create(
+    client,
+    base,
+    subject_id,
+    *,
+    file=None,
+    note=None,
+    title="Учебный материал",
+    author="Лычков",
+    tag_id=None,
+):
+    data = {"subject_id": subject_id, "title": title}
+    if author is not None:
+        data["author"] = author
+    if tag_id is not None:
+        data["tag_id"] = tag_id
     response = client.post(
         base + "/materials",
-        data={
-            "subject_id": subject_id,
-            "title": title,
-            "tag_id": "lecture",
-            "author": "Лычков",
-        },
+        data=data,
         files={"file": file} if file else {"note_text": (None, note)},
     )
     assert response.status_code == 201, response.text
@@ -119,11 +135,13 @@ def raster(text, kind="PNG"):
 def test_pdf_page_and_metadata_only(services):
     owner = services.owner
     base, subject = register(owner)
+    tag = create_tag(owner, base, "Лекция")
     material = create(
         owner,
         base,
         subject,
         title="Архив преобразований Фурье",
+        tag_id=tag,
         file=(
             "lecture.pdf",
             pdf(
@@ -132,7 +150,7 @@ def test_pdf_page_and_metadata_only(services):
             ),
         ),
     )
-    card_status(owner, base, material)
+    assert card_status(owner, base, material)["tag_id"] == tag
     (hit,) = public_search(owner, base, "преобразование Фурье")
     assert hit["material_id"] == material and hit["page"] == 2
     assert "сигнал в спектр" in hit["snippet"]
@@ -173,11 +191,63 @@ def test_content_formats(services, kind):
                 raster(marker, "PNG" if kind == "png" else "JPEG"),
             ),
         )
-    card_status(owner, base, material)
+    assert card_status(owner, base, material)["tag_id"] is None
     (hit,) = internal_search(services, base, marker)
     assert hit["material_id"] == material
     assert hit["page"] == (2 if kind == "scan" else None)
     assert marker.lower() in hit["snippet"].lower()
+
+
+def test_metadata_patch_reindexes_and_clears_optional_fields(services):
+    owner = services.owner
+    base, subject = register(owner)
+    new_subject = owner.post(base + "/subjects", json={"name": "Квантовая оптика"})
+    assert new_subject.status_code == 201, new_subject.text
+    new_subject_id = new_subject.json()["id"]
+    original_tag = create_tag(owner, base, "Черновые наблюдения")
+    new_tag = create_tag(owner, base, "Лабораторный отчёт")
+    note = "Дифракция электронов подтверждает волновые свойства частиц"
+    material = create(owner, base, subject, note=note, tag_id=original_tag, author=None)
+    card_status(owner, base, material)
+    card_path = f"{base}/materials/{material}"
+
+    updated_fields = {
+        "title": "Файлы эксперимента",
+        "author": "Петров",
+        "subject_id": new_subject_id,
+        "tag_id": new_tag,
+    }
+    updated = owner.patch(card_path, json=updated_fields)
+    assert updated.status_code == 200, updated.text
+    card = card_status(owner, base, material)
+    assert {field: card[field] for field in updated_fields} == updated_fields
+    for query in (
+        "Файлы эксперимента",
+        "Петрова",
+        "Квантовая оптика",
+        "Лабораторный отчёт",
+    ):
+        (hit,) = internal_search(services, base, query)
+        assert hit == {"material_id": material, "page": None, "snippet": None}
+
+    cleared = owner.patch(card_path, json={"author": None, "tag_id": None})
+    assert cleared.status_code == 200, cleared.text
+    card = card_status(owner, base, material)
+    assert card["author"] is None and card["tag_id"] is None
+    (hit,) = internal_search(services, base, "Дифракция электронов")
+    assert hit == {"material_id": material, "page": None, "snippet": note}
+    with psycopg.connect(services.settings.documents_database_url) as conn:
+        indexed = conn.execute(
+            """
+            SELECT terms @@ websearch_to_tsquery('search_index.study', 'Петров'),
+                   terms @@ websearch_to_tsquery('search_index.study', 'лабораторный'),
+                   terms @@ websearch_to_tsquery('search_index.study', 'черновые')
+            FROM search_index.fragments
+            WHERE workspace_id = %s AND material_id = %s AND ordinal = 0
+            """,
+            (workspace_id(base), material),
+        ).fetchone()
+    assert indexed == (False, False, False)
 
 
 def test_ocr_unavailable_still_indexes_metadata(services, monkeypatch):
@@ -243,21 +313,26 @@ def test_import_rename_and_workspace_isolation(services, monkeypatch):
             pdf("Магнитогидродинамика описывает движение проводящей жидкости"),
         ),
     )
-    card_status(owner, source, lecture)
+    original = card_status(owner, source, lecture)
+    assert original["is_imported"] is False and original["tag_id"] is None
     share = owner.post(source + "/share-link").json()["url"].rsplit("/", 1)[-1]
     assert friend.post(f"/api/share/{share}/accept").status_code == 200
     imported = friend.post(
         destination + "/imports",
         json={
             "source_workspace_id": workspace_id(source),
-            "subject_id": destination_subject,
-            "items": [{"material_id": lecture, "title": "Черновая копия"}],
+            "items": [{"material_id": lecture}],
         },
     )
     assert imported.status_code == 200, imported.text
     copy = imported.json()["items"][0]["material_id"]
     assert copy != lecture
-    card_status(friend, destination, copy)
+    imported_card = card_status(friend, destination, copy)
+    assert imported_card["is_imported"] is True
+    assert imported_card["tag_id"] is None
+    assert imported_card["title"] == original["title"]
+    assert imported_card["author"] == original["author"]
+    assert imported_card["subject_id"] == destination_subject
 
     before_build, continue_build = Event(), Event()
     build = indexing.build_fragments
@@ -337,20 +412,18 @@ def test_semantic_only_retrieval_and_isolation(services):
 def test_surname_inflection_with_other_materials(services):
     owner = services.owner
     base, subject = register(owner)
-    lecture = create(owner, base, subject, title="Из чего состоит звук?", note="Музыка")
-    other = (
-        owner.post(
-            base + "/materials",
-            data={
-                "subject_id": subject,
-                "title": "Лекции по оптике",
-                "tag_id": "lecture",
-                "author": "В. Н. Петров",
-            },
-            files={"note_text": (None, "Лучи и линзы")},
-        )
-        .raise_for_status()
-        .json()["id"]
+    tag = create_tag(owner, base, "Лекция")
+    lecture = create(
+        owner, base, subject, title="Из чего состоит звук?", note="Музыка", tag_id=tag
+    )
+    other = create(
+        owner,
+        base,
+        subject,
+        title="Лекции по оптике",
+        note="Лучи и линзы",
+        author="В. Н. Петров",
+        tag_id=tag,
     )
     for item in (lecture, other):
         card_status(owner, base, item)

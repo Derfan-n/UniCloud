@@ -10,6 +10,9 @@
 
 | Функция | Сценарий работы | Сценарий ошибки или регрессии |
 | --- | --- | --- |
+| Новая база без готовых тегов, загрузка без тега и перенос использованных тегов | `test_tag_migration_preserves_existing_materials`, HTTP-приёмка и Chrome | `test_metadata_patch_reindexes_and_clears_optional_fields` |
+| Предпросмотр Word | Chrome проверяет текст, таблицу и скачивание только по кнопке | Для повреждённого документа доступен оригинал |
+| Копирование без формы и правка в разделе «Недавно скопированные» | Chrome проверяет сохранение с телефона, изменение названия, предмета, тега и автора | `test_patch_material_updates_metadata_and_reindexes_once`, повторное открытие оригинала без изменений |
 | Аккаунт, предмет, личные теги | `test_private_tags_and_import`; Chrome «Владелец создаёт тег через фильтр или при добавлении, гость только фильтрует» | `test_session_and_origin`, `test_personal_tag_validation_and_concurrent_deduplication` |
 | PDF, JPG, PNG, DOCX и заметки | `test_content_formats` (пять форматов), `test_file_formats_and_ranges` | `test_upload_validation_and_failed_search_enqueue`, `test_ocr_unavailable_still_indexes_metadata` |
 | Точный поиск, автор, метаданные | `test_pdf_page_and_metadata_only`, HTTP-запросы «лекции Лычкова» и «преобразование Фурье» | `test_search_checks_workspace_and_preserves_order` (чужой материал исключается), `test_import_rename_and_workspace_isolation` |

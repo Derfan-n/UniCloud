@@ -1,5 +1,5 @@
 import logging
-from typing import Annotated, Literal
+from typing import Annotated, Literal, TypedDict
 from uuid import UUID, uuid4
 
 from fastapi import (
@@ -57,8 +57,11 @@ class TagBody(BaseModel):
     ]
 
 
-class RenameBody(BaseModel):
+class MaterialPatch(TypedDict, total=False):
     title: Name
+    author: Author | None
+    subject_id: UUID
+    tag_id: TagID | None
 
 
 class ImportItem(BaseModel):
@@ -68,7 +71,7 @@ class ImportItem(BaseModel):
 
 class ImportBody(BaseModel):
     source_workspace_id: UUID
-    subject_id: UUID
+    subject_id: UUID | None = None
     items: Annotated[list[ImportItem], Field(min_length=1, max_length=100)]
 
 
@@ -76,12 +79,13 @@ class MaterialCard(BaseModel):
     id: UUID
     title: str
     subject_id: UUID
-    tag_id: str
+    tag_id: str | None
     author: str | None
     note_text: str | None
     file_type: FileType
     status: Literal["pending", "ready", "failed"]
     open_url: str
+    is_imported: bool
 
 
 def open_url(row: dict) -> str:
@@ -90,12 +94,19 @@ def open_url(row: dict) -> str:
 
 
 def card(row: dict) -> MaterialCard:
-    return MaterialCard(**row, open_url=open_url(row))
+    return MaterialCard(
+        **row, open_url=open_url(row), is_imported=row["source_material_id"] is not None
+    )
 
 
-def get_material(conn, workspace_id: UUID, material_id: UUID, *, lock=False):
-    # Imports hold the source row until its independent file copy is committed.
-    suffix = " FOR SHARE" if lock else ""
+def get_material(
+    conn,
+    workspace_id: UUID,
+    material_id: UUID,
+    *,
+    lock: Literal["share", "update"] | None = None,
+):
+    suffix = {None: "", "share": " FOR SHARE", "update": " FOR NO KEY UPDATE"}[lock]
     row = conn.execute(
         "SELECT * FROM materials WHERE workspace_id = %s AND id = %s" + suffix,
         (workspace_id, material_id),
@@ -105,17 +116,49 @@ def get_material(conn, workspace_id: UUID, material_id: UUID, *, lock=False):
     return row
 
 
-def verify_subject(conn, workspace_id: UUID, subject_id: UUID) -> None:
+def get_subject(conn, workspace_id: UUID, subject_id: UUID) -> dict:
     subject = conn.execute(
-        "SELECT 1 FROM subjects WHERE workspace_id = %s AND id = %s",
+        "SELECT id, name FROM subjects WHERE workspace_id = %s AND id = %s",
         (workspace_id, subject_id),
     ).fetchone()
     if subject is None:
         raise not_found()
+    return subject
+
+
+def insert_subject(conn, workspace_id: UUID, name: str) -> dict:
+    return conn.execute(
+        "INSERT INTO subjects (id, workspace_id, name) VALUES (%s, %s, %s) RETURNING id, name",
+        (uuid4(), workspace_id, name),
+    ).fetchone()
+
+
+def ensure_subject(conn, workspace_id: UUID, name: str) -> UUID:
+    existing = conn.execute(
+        """
+        SELECT id FROM subjects
+        WHERE workspace_id = %s AND lower(name COLLATE pg_c_utf8) = lower(%s COLLATE pg_c_utf8)
+        ORDER BY (name = %s) DESC, id LIMIT 1
+        """,
+        (workspace_id, name, name),
+    ).fetchone()
+    return (existing or insert_subject(conn, workspace_id, name))["id"]
+
+
+def verify_tag(conn, workspace_id: UUID, tag_id: str | None) -> None:
+    if (
+        tag_id is not None
+        and conn.execute(
+            "SELECT 1 FROM tags WHERE workspace_id = %s AND id = %s",
+            (workspace_id, tag_id),
+        ).fetchone()
+        is None
+    ):
+        raise error(422, "invalid_tag", "Выберите тег из списка")
 
 
 def serialize_creates(conn, workspace_id: UUID) -> None:
-    # Uploads must participate because an import also compares against locally uploaded files.
+    # Imports look for existing materials and subjects before creating either.
     conn.execute(
         "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (str(workspace_id),)
     )
@@ -176,34 +219,20 @@ def list_subjects(workspace_id: UUID, state: Services):
 @router.post("/subjects", status_code=201, dependencies=Owners)
 def create_subject(workspace_id: UUID, body: SubjectBody, state: Services):
     with state.documents.connection() as conn:
-        return conn.execute(
-            "INSERT INTO subjects (id, workspace_id, name) VALUES (%s, %s, %s) RETURNING id, name",
-            (uuid4(), workspace_id, body.name),
-        ).fetchone()
+        serialize_creates(conn, workspace_id)
+        return insert_subject(conn, workspace_id, body.name)
 
 
 @router.get("/tags", dependencies=Readers)
 def list_tags(workspace_id: UUID, state: Services):
     with state.documents.connection() as conn:
         return conn.execute(
-            "SELECT id, name FROM tags WHERE workspace_id IS NULL OR workspace_id = %s ORDER BY id",
+            "SELECT id, name FROM tags WHERE workspace_id = %s ORDER BY id",
             (workspace_id,),
         ).fetchall()
 
 
 def ensure_tag(conn, workspace_id: UUID, name: str):
-    existing = conn.execute(
-        """
-        SELECT id, name FROM tags
-        WHERE lower(name COLLATE pg_c_utf8) = lower(%s COLLATE pg_c_utf8)
-          AND (workspace_id IS NULL OR workspace_id = %s)
-        ORDER BY workspace_id NULLS FIRST
-        LIMIT 1
-        """,
-        (name, workspace_id),
-    ).fetchone()
-    if existing:
-        return existing, False
     tag = conn.execute(
         """
         INSERT INTO tags (id, name, workspace_id) VALUES (%s, %s, %s)
@@ -214,7 +243,7 @@ def ensure_tag(conn, workspace_id: UUID, name: str):
     ).fetchone()
     if tag:
         return tag, True
-    # Another request committed this name after our first read.
+    # A separate statement also sees a conflicting insert that committed while we waited.
     return conn.execute(
         """
         SELECT id, name FROM tags
@@ -258,7 +287,7 @@ def create_material(
     has_note: Annotated[bool, Depends(note_field_present)],
     title: Annotated[Name, Form()],
     subject_id: Annotated[UUID, Form()],
-    tag_id: Annotated[TagID, Form()],
+    tag_id: Annotated[TagID | None, Form()] = None,
     author: Annotated[Author | None, Form()] = None,
     file: Annotated[UploadFile | None, File()] = None,
     note_text: Annotated[Note | None, Form()] = None,
@@ -274,15 +303,8 @@ def create_material(
         conn.transaction(),
         file_writes(state.settings.storage_root) as writes,
     ):
-        verify_subject(conn, workspace_id, subject_id)
-        if (
-            conn.execute(
-                "SELECT 1 FROM tags WHERE id = %s AND (workspace_id IS NULL OR workspace_id = %s)",
-                (tag_id, workspace_id),
-            ).fetchone()
-            is None
-        ):
-            raise error(422, "invalid_tag", "Выберите тег из списка")
+        get_subject(conn, workspace_id, subject_id)
+        verify_tag(conn, workspace_id, tag_id)
 
         if file is not None:
             file_type, key, digest = writes.upload(
@@ -318,23 +340,45 @@ def material_details(
 
 
 @router.patch("/materials/{material_id}", dependencies=Owners)
-def rename_material(
+def patch_material(
     workspace_id: UUID,
     material_id: UUID,
-    body: RenameBody,
+    body: MaterialPatch,
     state: Services,
     background: BackgroundTasks,
 ) -> MaterialCard:
+    if "author" in body:
+        body["author"] = body["author"] or None
+
     with state.documents.connection() as conn:
+        current = get_material(conn, workspace_id, material_id, lock="update")
+        if not body or (
+            current["status"] != "failed"
+            and all(current[field] == value for field, value in body.items())
+        ):
+            return card(current)
+        if "subject_id" in body:
+            get_subject(conn, workspace_id, body["subject_id"])
+        if "tag_id" in body:
+            verify_tag(conn, workspace_id, body["tag_id"])
+
+        updated = current | body
         row = conn.execute(
             """
-            UPDATE materials SET title = %s, status = 'pending', index_revision = index_revision + 1
+            UPDATE materials
+            SET title = %s, author = %s, subject_id = %s, tag_id = %s,
+                status = 'pending', index_revision = index_revision + 1
             WHERE workspace_id = %s AND id = %s RETURNING *
             """,
-            (body.title, workspace_id, material_id),
+            (
+                updated["title"],
+                updated["author"],
+                updated["subject_id"],
+                updated["tag_id"],
+                workspace_id,
+                material_id,
+            ),
         ).fetchone()
-        if row is None:
-            raise not_found()
     background.add_task(request_indexing, state, [row])
     return card(row)
 
@@ -419,7 +463,11 @@ def search_workspace(
                     "page": match.page if row["file_type"] == "pdf" else None,
                     "snippet": match.snippet,
                     "open_url": open_url(row),
-                    **({"pages": match.pages[:3]} if row["file_type"] == "pdf" and match.pages else {}),
+                    **(
+                        {"pages": match.pages[:3]}
+                        if row["file_type"] == "pdf" and match.pages
+                        else {}
+                    ),
                 }
             )
     return {"items": items}
@@ -474,10 +522,14 @@ def import_materials(
             docs.transaction(),
             file_writes(state.settings.storage_root) as writes,
         ):
-            verify_subject(docs, workspace_id, body.subject_id)
+            if body.subject_id is not None:
+                get_subject(docs, workspace_id, body.subject_id)
             serialize_creates(docs, workspace_id)
             for item in body.items:
-                source = get_material(docs, body.source_workspace_id, item.material_id, lock=True)
+                # Hold the source row until its independent file copy is committed.
+                source = get_material(
+                    docs, body.source_workspace_id, item.material_id, lock="share"
+                )
                 duplicate = find_duplicate(docs, workspace_id, source)
                 if duplicate:
                     results.append(
@@ -489,13 +541,26 @@ def import_materials(
                     )
                     continue
 
-                source_tag = docs.execute(
-                    "SELECT name FROM tags WHERE id = %s AND (workspace_id IS NULL OR workspace_id = %s)",
-                    (source["tag_id"], body.source_workspace_id),
-                ).fetchone()
-                if not source_tag:
-                    raise not_found()
-                local_tag, _ = ensure_tag(docs, workspace_id, source_tag["name"])
+                subject_id = body.subject_id
+                if subject_id is None:
+                    source_subject = get_subject(
+                        docs, body.source_workspace_id, source["subject_id"]
+                    )
+                    subject_id = ensure_subject(
+                        docs, workspace_id, source_subject["name"]
+                    )
+
+                tag_id = None
+                if source["tag_id"] is not None:
+                    source_tag = docs.execute(
+                        "SELECT name FROM tags WHERE workspace_id = %s AND id = %s",
+                        (body.source_workspace_id, source["tag_id"]),
+                    ).fetchone()
+                    if source_tag is None:
+                        raise not_found()
+                    local_tag, _ = ensure_tag(docs, workspace_id, source_tag["name"])
+                    tag_id = local_tag["id"]
+
                 material_id, key = uuid4(), None
                 if source["storage_key"] is not None:
                     try:
@@ -511,8 +576,8 @@ def import_materials(
                     docs,
                     material_id=material_id,
                     workspace_id=workspace_id,
-                    subject_id=body.subject_id,
-                    tag_id=local_tag["id"],
+                    subject_id=subject_id,
+                    tag_id=tag_id,
                     title=item.title or source["title"],
                     author=source["author"],
                     file_type=source["file_type"],

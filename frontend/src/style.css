@@ -200,6 +200,11 @@ nav > button svg,
   height: 20px;
   stroke-width: 1.8;
 }
+nav > .copiesNav {
+  padding-block: 9px;
+  line-height: 1.24;
+  text-wrap: balance;
+}
 nav > button[aria-current] {
   background: #ffe3d6;
   color: #bc3716;
@@ -267,7 +272,6 @@ header,
 .modes,
 .meta,
 .dialogTitle,
-.copy,
 .tabs,
 .pdfControls,
 .shortcuts p {
@@ -342,6 +346,10 @@ kbd {
 }
 .content {
   padding-top: 27px;
+}
+.heading h1 {
+  min-width: 0;
+  text-wrap: balance;
 }
 .heading {
   justify-content: space-between;
@@ -841,15 +849,26 @@ textarea {
 .actions p {
   margin-bottom: 10px;
 }
-.copy {
-  gap: 7px;
-  align-items: end;
+.copiesLink {
+  white-space: normal;
+  text-align: center;
+  padding-block: 10px;
 }
-.copy label {
-  flex: 1;
+.copyResults {
+  max-height: 48dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
 }
-.copy .icon {
-  margin-bottom: 5px;
+.copyResults .result + .result {
+  padding-top: 15px;
+}
+.copyResults .result:last-child {
+  border: none;
+  padding-bottom: 0;
+}
+.copyResults a {
+  min-height: 32px;
 }
 .result {
   border-bottom: 1px solid var(--line);
@@ -1171,6 +1190,15 @@ canvas:not([hidden]) {
   .content {
     padding-top: 24px;
   }
+  .copyResults a {
+    min-height: 44px;
+  }
+  .copyResults {
+    max-height: 42dvh;
+  }
+  .dialogTitle h2 {
+    font-size: 22px;
+  }
   .dialogBody {
     padding: 20px;
   }
@@ -1255,6 +1283,15 @@ canvas:not([hidden]) {
 @media (max-width: 390px) {
   :root {
     --edge: 12px;
+  }
+  header:has(a.outline) {
+    gap: 6px;
+  }
+  header a.outline {
+    padding-inline: 8px;
+  }
+  header a.outline svg {
+    display: none;
   }
   .tools {
     gap: 4px;

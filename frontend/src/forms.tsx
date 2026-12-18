@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import {
   Check,
   Copy,
@@ -10,16 +10,14 @@ import {
   Plus,
   Text,
   UploadCloud,
-  X,
 } from 'lucide-react'
 import {
   api,
-  ApiError,
-  workspace,
   type Account,
   type Client,
   type ImportResult,
   type Material,
+  type MaterialChanges,
   type Named,
 } from './api'
 import { Alert, Brand, cap, Loading, Modal, useTask } from './common'
@@ -42,7 +40,7 @@ export function Auth({ done, close, saving }: AuthProps) {
   const form = (
     <form onSubmit={submit}>
       {saving && (
-        <p>Войдите или зарегистрируйтесь, чтобы сохранить материалы. Ваш выбор останется на экране.</p>
+        <p>Ваш выбор сохранится в личной базе сразу после входа или регистрации.</p>
       )}
       <label>
         Электронная почта
@@ -123,13 +121,12 @@ export function Auth({ done, close, saving }: AuthProps) {
 
 export function NameForm({
   title,
-  value = '',
   tag = false,
   save,
   close,
-}: { title: string; value?: string; tag?: boolean; save: (name: string) => Promise<void> } & Dismiss) {
+}: { title: string; tag?: boolean; save: (name: string) => Promise<void> } & Dismiss) {
   const { busy, error, run } = useTask()
-  const [name, setName] = useState(value)
+  const [name, setName] = useState('')
   return (
     <Modal title={title} close={close} busy={busy}>
       <form
@@ -150,12 +147,12 @@ export function NameForm({
             value={name}
             onChange={(e) => setName(e.target.value)}
             onFocus={(e) => e.target.select()}
-            placeholder={tag ? 'Например, Билеты' : value || 'Например, высшая математика'}
+            placeholder={tag ? 'Например, Билеты' : 'Например, высшая математика'}
           />
         </label>
         <Alert>{error}</Alert>
         <button disabled={!name.trim() || busy} className="primary">
-          {tag ? 'Создать тег' : value ? 'Сохранить' : 'Создать предмет'}
+          {tag ? 'Создать тег' : 'Создать предмет'}
         </button>
       </form>
     </Modal>
@@ -213,7 +210,8 @@ function useSubject(client: Client, created?: (s: Named) => void) {
 }
 
 const limit = Number(import.meta.env.VITE_MAX_UPLOAD_BYTES) || 52428800
-export function Add({
+export function MaterialForm({
+  material,
   client,
   subjects,
   tags,
@@ -224,6 +222,7 @@ export function Add({
   close,
   onSubject,
 }: {
+  material?: Material
   client: Client
   subjects: Named[]
   tags: Named[]
@@ -236,12 +235,12 @@ export function Add({
   const [note, setNote] = useState(false)
   const [content, setContent] = useState('')
   const [file, setFile] = useState<File>()
-  const [title, setTitle] = useState('')
+  const [title, setTitle] = useState(material?.title ?? '')
   const [drag, setDrag] = useState(false)
   const { busy, error, run, setError } = useTask()
   const resolve = useSubject(client, onSubject)
   const [choices] = useState(subjects)
-  const [tagId, setTagId] = useState(initialTag)
+  const [tagId, setTagId] = useState(material ? material.tag_id ?? '' : initialTag)
   const [newTag, setNewTag] = useState('')
   function attach(f?: File) {
     if (!f) return
@@ -257,104 +256,122 @@ export function Add({
     e.preventDefault()
     const data = new FormData(e.currentTarget)
     if (!title.trim()) return setError('Укажите название материала.')
-    if (note && !content.trim()) return setError('Введите текст заметки.')
-    if (!note && !file) return setError('Сначала выберите файл.')
-    data.set('title', title.trim())
-    if (note) data.set('note_text', content)
-    else data.set('file', file!)
+    if (!material && note && !content.trim()) return setError('Введите текст заметки.')
+    if (!material && !note && !file) return setError('Сначала выберите файл.')
+    const author = String(data.get('author') ?? '').trim()
     void run(async () => {
-      data.set('subject_id', await resolve(data))
-      data.delete('subject')
+      const subject = await resolve(data)
+      let tag = tagId || null
       if (tagId === 'new') {
-        const tag = await client.createTag(newTag.trim())
-        onTag(tag)
-        setTagId(tag.id)
-        data.set('tag_id', tag.id)
+        const created = await client.createTag(newTag.trim())
+        onTag(created)
+        setTagId(created.id)
+        tag = created.id
       }
-      done(await client.add(data))
+      if (material) {
+        const changes: MaterialChanges = {}
+        if (title.trim() !== material.title) changes.title = title.trim()
+        if (subject !== material.subject_id) changes.subject_id = subject
+        if (tag !== material.tag_id) changes.tag_id = tag
+        if ((author || null) !== material.author) changes.author = author || null
+        if (!Object.keys(changes).length) return close()
+        done(await client.update(material.id, changes))
+        return
+      }
+      const payload = new FormData()
+      payload.set('title', title.trim())
+      payload.set('subject_id', subject)
+      if (tag) payload.set('tag_id', tag)
+      if (author) payload.set('author', author)
+      if (note) payload.set('note_text', content)
+      else payload.set('file', file!)
+      done(await client.add(payload))
     })
   }
   return (
-    <Modal busy={busy} close={close} title="Добавить материал">
+    <Modal busy={busy} close={close} title={material ? 'Изменить материал' : 'Добавить материал'}>
       <form onSubmit={submit}>
-        <div className="tabs">
-          {['Файл', 'Заметка'].map((name, i) => (
-            <button
-              type="button"
-              key={name}
-              aria-pressed={note === !!i}
-              onClick={() => {
-                setNote(!!i)
-                setError('')
-              }}
-            >
-              {i ? <Text /> : <FileUp />}
-              {name}
-            </button>
-          ))}
-        </div>
-        {note ? (
-          <label>
-            Текст заметки
-            <textarea
-              value={content}
-              maxLength={1000000}
-              placeholder="Запишите главное…"
-              onChange={(e) => setContent(e.target.value)}
-            />
-          </label>
-        ) : (
-          <label
-            className={'drop ' + (drag ? 'over' : '')}
-            onDragOver={(e) => {
-              e.preventDefault()
-              setDrag(true)
-            }}
-            onDragLeave={() => setDrag(false)}
-            onDrop={(e) => {
-              e.preventDefault()
-              setDrag(false)
-              if (e.dataTransfer.files.length > 1) {
-                setFile(undefined)
-                setError('Добавляйте по одному файлу.')
-              } else attach(e.dataTransfer.files[0])
-            }}
-          >
-            <UploadCloud size={29} />
-            <b>{file?.name || 'Выберите или перетащите файл'}</b>
-            <small>
-              {file
-                ? 'Заменить файл'
-                : 'PDF, JPG, PNG, DOCX · до ' + (limit / 1048576).toFixed(1).replace('.0', '') + ' МБ'}
-            </small>
-            <input
-              aria-label="Выберите файл"
-              type="file"
-              accept=".jpg,.jpeg,.pdf,.png,.docx"
-              onChange={(e) => {
-                attach(e.target.files?.[0])
-                e.target.value = ''
-              }}
-            />
-          </label>
+        {!material && (
+          <>
+            <div className="tabs">
+              {['Файл', 'Заметка'].map((name, i) => (
+                <button
+                  type="button"
+                  key={name}
+                  aria-pressed={note === !!i}
+                  onClick={() => {
+                    setNote(!!i)
+                    setError('')
+                  }}
+                >
+                  {i ? <Text /> : <FileUp />}
+                  {name}
+                </button>
+              ))}
+            </div>
+            {note ? (
+              <label>
+                Текст заметки
+                <textarea
+                  value={content}
+                  maxLength={1000000}
+                  placeholder="Запишите главное…"
+                  onChange={(e) => setContent(e.target.value)}
+                />
+              </label>
+            ) : (
+              <label
+                className={'drop ' + (drag ? 'over' : '')}
+                onDragOver={(e) => {
+                  e.preventDefault()
+                  setDrag(true)
+                }}
+                onDragLeave={() => setDrag(false)}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  setDrag(false)
+                  if (e.dataTransfer.files.length > 1) {
+                    setFile(undefined)
+                    setError('Добавляйте по одному файлу.')
+                  } else attach(e.dataTransfer.files[0])
+                }}
+              >
+                <UploadCloud size={29} />
+                <b>{file?.name || 'Выберите или перетащите файл'}</b>
+                <small>
+                  {file
+                    ? 'Заменить файл'
+                    : 'PDF, JPG, PNG, DOCX · до ' + (limit / 1048576).toFixed(1).replace('.0', '') + ' МБ'}
+                </small>
+                <input
+                  aria-label="Выберите файл"
+                  type="file"
+                  accept=".jpg,.jpeg,.pdf,.png,.docx"
+                  onChange={(e) => {
+                    attach(e.target.files?.[0])
+                    e.target.value = ''
+                  }}
+                />
+              </label>
+            )}
+          </>
         )}
         <label>
           Название
           <input
             required
             maxLength={200}
+            data-focus={material ? true : undefined}
             placeholder="Название материала"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
           />
         </label>
-        <SubjectField subjects={choices} initial={initial} />
+        <SubjectField subjects={choices} initial={material?.subject_id ?? initial} />
         <label>
           Тег
-          <select required value={tagId} onChange={(e) => setTagId(e.target.value)} name="tag_id">
-            <option value="" disabled>
-              Выберите тег
-            </option>
+          <select value={tagId} onChange={(e) => setTagId(e.target.value)} name="tag_id">
+            <option value="">Без тега</option>
             {tags.map((t) => (
               <option value={t.id} key={t.id}>
                 {cap(t.name)}
@@ -379,12 +396,17 @@ export function Add({
         )}
         <label>
           Автор или преподаватель <span>· необязательно</span>
-          <input name="author" maxLength={200} placeholder="Имя и фамилия" />
+          <input
+            name="author"
+            maxLength={200}
+            defaultValue={material?.author ?? ''}
+            placeholder="Имя и фамилия"
+          />
         </label>
         <Alert>{error}</Alert>
         <button className="primary" disabled={busy}>
-          <Plus />
-          {busy ? 'Добавляем…' : 'Добавить'}
+          {material ? <Check /> : <Plus />}
+          {material ? (busy ? 'Сохраняем…' : 'Сохранить') : busy ? 'Добавляем…' : 'Добавить'}
         </button>
       </form>
     </Modal>
@@ -469,101 +491,58 @@ export function Share({ client, close }: { client: Client } & Dismiss) {
   )
 }
 
-type CopyItem = { id: string; title: string }
-export function Import({
-  source,
-  own,
+export type CopyItem = Pick<Material, 'id' | 'title'>
+
+export function ImportStatus({
   items,
+  results,
+  error,
+  busy,
+  retry,
   close,
-  finished,
-}: { source: string; own: string; items: CopyItem[]; finished: () => void } & Dismiss) {
-  const [subjects, setSubjects] = useState<Named[]>()
-  const [results, setResults] = useState<ImportResult[]>()
-  const [copies, setCopies] = useState(items)
-  const client = workspace(own)
-  const resolve = useSubject(client)
-  const { busy, error, run, setError } = useTask()
-  function load() {
-    void run(async () => setSubjects(await client.subjects()))
-  }
-  useEffect(load, [own])
-  function submit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault()
-    const data = new FormData(e.currentTarget)
-    void run(async () => {
-      try {
-        const result = await client.save(
-          source,
-          await resolve(data),
-          copies.map((c) => ({ material_id: c.id, title: c.title.trim() })),
-        )
-        setResults(result.items)
-        finished()
-      } catch (e) {
-        if (e instanceof ApiError && e.status === 404)
-          setError('Материал или предмет недоступен. Возможно, владелец отозвал ссылку.')
-        else throw e
-      }
-    })
-  }
+}: {
+  items: CopyItem[]
+  results?: ImportResult[]
+  error: string
+  busy: boolean
+  retry: () => void
+} & Dismiss) {
+  const hasNewCopies = results?.some((item) => item.status === 'imported')
   return (
-    <Modal busy={busy} close={close} title={results ? 'Результат сохранения' : 'Сохранить к себе'}>
+    <Modal title={results ? 'Результат сохранения' : 'Сохранить к себе'} busy={busy} close={close}>
       {results ? (
         <div className="stack">
-          {results.map((r) => (
-            <div className="result" key={r.source_material_id}>
-              <strong>{copies.find((c) => c.id === r.source_material_id)?.title}</strong>
-              <span>
-                <Check />
-                {r.status === 'imported' ? 'Сохранено' : 'Уже в вашей базе'}
-              </span>
-              <a href={'/?material=' + encodeURIComponent(r.material_id)}>Открыть в моей базе</a>
-            </div>
-          ))}
+          {hasNewCopies && (
+            <a className="outline copiesLink" href="/?view=imported">
+              Открыть «Недавно скопированные»
+            </a>
+          )}
+          <div className="copyResults">
+            {results.map((r) => (
+              <div className="result" key={r.source_material_id}>
+                <strong>{items.find((c) => c.id === r.source_material_id)?.title}</strong>
+                <span>
+                  <Check />
+                  {r.status === 'imported' ? 'Сохранено' : 'Уже в вашей базе'}
+                </span>
+                <a href={'/?material=' + encodeURIComponent(r.material_id)}>Открыть в моей базе</a>
+              </div>
+            ))}
+          </div>
           <button className="primary" onClick={close}>
             Готово
           </button>
         </div>
-      ) : subjects ? (
-        <form onSubmit={submit}>
-          <SubjectField subjects={subjects} />
-          <p>Можно изменить название каждой копии. Оригиналы останутся без изменений.</p>
-          {copies.map((c, i) => (
-            <div className="copy" key={c.id}>
-              <label>
-                Название копии {copies.length > 1 ? i + 1 : ''}
-                <input
-                  maxLength={200}
-                  required
-                  pattern=".*\S.*"
-                  value={c.title}
-                  onChange={(e) =>
-                    setCopies(copies.map((row) => (row === c ? { ...row, title: e.target.value } : row)))
-                  }
-                />
-              </label>
-              {copies.length > 1 && (
-                <button
-                  type="button"
-                  className="icon"
-                  aria-label={'Убрать ' + c.title}
-                  onClick={() => setCopies(copies.filter((row) => row !== c))}
-                >
-                  <X />
-                </button>
-              )}
-            </div>
-          ))}
-          <button className="primary" disabled={busy}>
-            {busy ? 'Сохраняем…' : 'Сохранить к себе (' + copies.length + ')'}
-          </button>
-        </form>
       ) : error ? (
-        <button onClick={load}>Повторить</button>
+        <div className="stack">
+          <Alert>{error}</Alert>
+          <button className="primary" onClick={retry}>
+            Повторить
+          </button>
+        </div>
       ) : (
-        <Loading label="Загружаем предметы…" />
+        <Loading label="Сохраняем материалы…" />
       )}
-      <Alert>{error}</Alert>
     </Modal>
   )
 }

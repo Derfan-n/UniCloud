@@ -81,29 +81,32 @@ def run(stack, base, semantic, semantic_first=False):
     owner, a = account(stack, base)
     friend, b = account(stack, base)
     guest = client(stack, base)
+    for browser, path in ((owner, a), (friend, b)):
+        assert browser.get(path + "/tags").raise_for_status().json() == []
+    lecture = owner.post(a + "/tags", json={"name": "Лекция"}).raise_for_status().json()
     materials = {}
     for filename, subject, title, tag, query in [
         (
             "optics.jpg",
             "Физика",
             "Геометрическая оптика",
-            "lab-prep",
+            None,
             "закон преломления света",
         ),
-        ("algorithms.docx", "Алгоритмы", "Практикум", "seminar", "сортировка слиянием"),
+        ("algorithms.docx", "Алгоритмы", "Практикум", None, "сортировка слиянием"),
         (
             "derivative.png",
             "Высшая математика",
             "Правила дифференцирования",
-            "seminar",
+            None,
             "производная произведения",
         ),
-        ("", "Теория вероятностей", "Формула Байеса", "notes", "условная вероятность"),
+        ("", "Теория вероятностей", "Формула Байеса", None, "условная вероятность"),
         (
             "signals.pdf",
             "Сигналы и системы",
             "Из чего состоит звук?",
-            "lecture",
+            lecture["id"],
             "преобразование Фурье",
         ),
     ]:
@@ -115,9 +118,10 @@ def run(stack, base, semantic, semantic_first=False):
         data = {
             "subject_id": sid,
             "title": title,
-            "tag_id": tag,
-            "author": "А. В. Лычков" if tag == "lecture" else "",
+            "author": "А. В. Лычков" if tag == lecture["id"] else "",
         }
+        if tag:
+            data["tag_id"] = tag
         files = (
             {"file": (filename, (examples / filename).read_bytes())}
             if filename
@@ -169,11 +173,9 @@ def run(stack, base, semantic, semantic_first=False):
     original = (examples / "signals.pdf").read_bytes()
     assert guest.get(pdf["open_url"]).raise_for_status().content == original
 
-    dst = friend.post(b + "/subjects", json={"name": "Копии"}).raise_for_status().json()["id"]
     body = {
         "source_workspace_id": a.rsplit("/", 1)[-1],
-        "subject_id": dst,
-        "items": [{"material_id": pdf["id"], "title": "Копия лекции"}],
+        "items": [{"material_id": pdf["id"]}],
     }
     copied = friend.post(b + "/imports", json=body).raise_for_status().json()["items"][0]
     assert copied["status"] == "imported"
@@ -186,10 +188,24 @@ def run(stack, base, semantic, semantic_first=False):
 
     copy_path = b + "/materials/" + copy_id
     new_title = "Гармонический разбор"
-    friend.patch(copy_path, json={"title": new_title}).raise_for_status()
+    assert rows[0]["is_imported"] and rows[0]["title"] == pdf["title"]
+    assert rows[0]["author"] == pdf["author"]
+    assert friend.get(b + "/tags").raise_for_status().json() == [
+        {"id": rows[0]["tag_id"], "name": lecture["name"]}
+    ]
+    assert friend.get(b + "/subjects").raise_for_status().json() == [
+        {"id": rows[0]["subject_id"], "name": "Сигналы и системы"}
+    ]
+    dst = friend.post(b + "/subjects", json={"name": "Копии"}).raise_for_status().json()["id"]
+    changes = {"title": new_title, "author": None, "subject_id": dst, "tag_id": None}
+    edited = friend.patch(copy_path, json=changes).raise_for_status().json()
+    assert all(edited[key] == value for key, value in changes.items())
     wait_ready(friend, b, {copy_id})
     assert search(friend, b, new_title)[0]["material_id"] == copy_id
-    assert owner.get(a + "/materials/" + pdf["id"]).raise_for_status().json()["title"] == pdf["title"]
+    source = owner.get(a + "/materials/" + pdf["id"]).raise_for_status().json()
+    assert all(source[key] == pdf[key] for key in changes)
+    assert not source["is_imported"]
+    print("PASS: optional personal tags, original metadata, independent edits")
 
     owner.delete(a + "/share-link").raise_for_status()
     assert guest.post(accept).status_code == 404

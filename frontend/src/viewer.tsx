@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, Download, FileText, Minus, Plus } from 'lucide-react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { ChevronLeft, ChevronRight, Download, Minus, Plus } from 'lucide-react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { type Client, type Material, message } from './api'
 import { Alert, Loading, Modal } from './common'
+
+const Docx = lazy(() => import('./docx'))
 
 function Pdf({ url, start, pages }: { url: string; start: number; pages?: number[] }) {
   const [doc, setDoc] = useState<PDFDocumentProxy>()
@@ -168,10 +170,9 @@ export function Viewer({ client, id, page, pages, title, close }: Props) {
               {item.file_type === 'pdf' ? (
                 <Pdf url={item.open_url} start={page || 1} pages={pages} />
               ) : item.file_type === 'docx' ? (
-                <div className="empty">
-                  <FileText size={42} />
-                  <p>Скачайте документ, чтобы открыть его в текстовом редакторе.</p>
-                </div>
+                <Suspense fallback={<Loading label="Открываем Word…" />}>
+                  <Docx key={item.open_url} url={item.open_url} />
+                </Suspense>
               ) : (
                 <img
                   className="photo"

@@ -7,13 +7,15 @@ export type Material = {
   id: string
   title: string
   subject_id: string
-  tag_id: string
+  tag_id: string | null
+  is_imported: boolean
   file_type: Format
   author: string | null
   note_text: string | null
   open_url: string
   status: 'pending' | 'ready' | 'failed'
 }
+export type MaterialChanges = Partial<Pick<Material, 'title' | 'author' | 'subject_id' | 'tag_id'>>
 export type Hit = Pick<Material, 'title' | 'file_type' | 'open_url'> & {
   material_id: string
   subject: string
@@ -93,8 +95,8 @@ export function workspace(id: string) {
     material: (mid: string, signal?: AbortSignal) =>
       request<Material>(base + '/materials/' + encodeURIComponent(mid), 'GET', undefined, signal),
     add: (data: FormData) => request<Material>(base + '/materials', 'POST', data),
-    rename: (mid: string, title: string) =>
-      request<Material>(base + '/materials/' + encodeURIComponent(mid), 'PATCH', { title }),
+    update: (mid: string, changes: MaterialChanges) =>
+      request<Material>(base + '/materials/' + encodeURIComponent(mid), 'PATCH', changes),
     remove: (mid: string) => request<void>(base + '/materials/' + encodeURIComponent(mid), 'DELETE'),
     search: (query: string, signal: AbortSignal) =>
       request<{ items: Hit[] }>(
@@ -105,15 +107,10 @@ export function workspace(id: string) {
       ),
     share: () => request<{ url: string }>(base + '/share-link', 'POST'),
     revoke: () => request<void>(base + '/share-link', 'DELETE'),
-    save: (
-      source_workspace_id: string,
-      subject_id: string,
-      items: { material_id: string; title?: string }[],
-    ) =>
+    save: (source_workspace_id: string, ids: string[]) =>
       request<{ items: ImportResult[] }>(base + '/imports', 'POST', {
         source_workspace_id,
-        subject_id,
-        items,
+        items: ids.map((material_id) => ({ material_id })),
       }),
   }
 }
