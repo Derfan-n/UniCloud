@@ -39,7 +39,7 @@ function App() {
   if (user === undefined)
     return (
       <main className="center">
-        <Loading label="Открываем Полку…" />
+        <Loading label="Открываем UniCloud…" />
       </main>
     )
   if (!user && !shared) return <Auth done={setUser} />

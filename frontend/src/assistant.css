@@ -1,0 +1,107 @@
+dialog.assistantModal { width: min(1120px, 96vw); max-height: 94dvh; padding: 0; overflow: hidden; }
+.assistantModal .dialogBody { padding: 20px; }
+.assistantModal .dialogTitle { margin: 0 0 14px; }
+.assistantLayout { display: grid; grid-template-columns: minmax(210px, 270px) minmax(0, 1fr); height: min(72dvh, 740px); border: 1px solid var(--line); border-radius: 17px; overflow: hidden; }
+.assistantSide { position: static; height: auto; overflow: auto; padding: 16px; background: #f7f6f2; gap: 16px; border-right: 1px solid var(--line); }
+.assistantIdentity { display: flex; align-items: center; gap: 10px; }
+.assistantIdentity h3 { font-size: 15px; line-height: 1.3; }
+.assistantIdentity p { font-size: 12px; }
+.assistantIcon { width: 43px; height: 43px; flex: none; display: grid; place-items: center; border-radius: 13px; color: #fff; background: #d9421d; box-shadow: 0 4px 10px #d9421d20; }
+.assistantIcon svg { width: 24px; height: 24px; }
+.assistantSide h4 { margin: 0 0 9px; font-size: 13px; font-weight: 650; color: #54534e; }
+.contextCard { background: white; border: 1px solid var(--line); padding: 12px; border-radius: 12px; }
+.contextCounts { display: flex; gap: 12px; font-size: 11px; }
+.contextCounts strong { display: block; font-size: 22px; color: var(--ink); }
+.contextCard p { margin-top: 9px; font-size: 12px; }
+.skillMenu { display: grid; gap: 4px; }
+.skillMenu button { justify-content: flex-start; text-align: left; min-height: 36px; padding: 7px 8px; font-size: 13px; }
+.skillMenu button:hover, .skillMenu button.chosen { background: #fbe1d8; color: var(--red); }
+.connectionToggle { margin-top: auto; width: 100%; }
+.assistantChat { display: grid; grid-template-rows: auto minmax(0,1fr) auto auto; overflow: hidden; background: #fff; }
+.assistantHeader { display: flex; justify-content: space-between; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); padding: 7px 15px; color: var(--muted); font-size: 13px; }
+.assistantHeader span { display: flex; align-items: center; gap: 7px; }
+.assistantHeader i { width: 8px; height: 8px; background: #9c9b96; border-radius: 50%; }
+.assistantHeader i.connected { background: #2b8e63; }
+.assistantMessages { overflow-y: auto; overscroll-behavior: contain; padding: 18px; display: flex; flex-direction: column; gap: 14px; }
+.aiConnection { padding: 15px; background: #faf9f6; border: 1px solid var(--line); border-radius: 13px; gap: 10px; }
+.aiConnection h3 { font-size: 16px; }
+.aiConnection p, .aiConnection a { font-size: 12px; }
+.aiConnectionActions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.aiConnectionActions .outline { min-height: 36px; }
+.aiSuccess { color: #17766d; }
+.assistantWelcome { padding: 15px 4px; text-align: center; margin: auto 0; }
+.assistantWelcome .assistantIcon { margin: 0 auto 13px; }
+.assistantWelcome h2 { font-size: 24px; }
+.assistantWelcome p { margin: 8px auto 16px; max-width: 470px; font-size: 14px; }
+.quickSkills { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.quickSkills button { min-height: 49px; justify-content: flex-start; text-align: left; padding: 9px 12px; background: #f9f8f5; border: 1px solid var(--line); font-size: 13px; }
+.quickSkills button:hover { border-color: #e68e79; background: #fff1eb; }
+.quickSkills svg { color: var(--coral); }
+.studyMessage { border-radius: 13px; padding: 12px 14px; max-width: 100%; overflow-wrap: anywhere; min-width: 0; }
+.studyMessage.user { background: #fce8e0; align-self: flex-end; max-width: 88%; }
+.studyMessage.assistant { background: #f7f7f3; align-self: stretch; }
+.studyMessageLabel { font-size: 12px; color: #7a746d; font-weight: 650; margin-bottom: 8px; }
+.aiText p { white-space: pre-wrap; color: var(--ink); font-size: 14px; line-height: 1.6; margin-bottom: 3px; }
+.aiText br { display: block; content: ''; margin-bottom: 5px; }
+.aiText .aiSubhead { font-weight: 700; font-size: 15px; margin-top: 8px; }
+.aiText pre { white-space: pre; overflow-x: auto; border-radius: 8px; background: #242d2b; color: #edf4ec; padding: 11px; font-size: 12px; margin: 8px 0; }
+.assistantInput { display: flex; flex-direction: row; align-items: flex-end; gap: 9px; padding: 10px 15px; border-top: 1px solid var(--line); }
+.assistantInput textarea { min-height: 56px; max-height: 140px; resize: vertical; margin: 0; border-color: var(--line); background: #faf9f6; }
+.assistantInput .primary { padding: 0 13px; min-height: 44px; flex: none; }
+.assistantFoot { font-size: 11px; text-align: center; padding: 0 8px 9px; }
+.aiSources { display: grid; gap: 5px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12px; }
+.aiSources a { justify-content: flex-start; text-align: left; overflow-wrap: anywhere; }
+.studyChart { margin: 12px 0; background: #fff; border: 1px solid var(--line); padding: 12px; border-radius: 12px; }
+.studyChart figcaption { font-size: 14px; font-weight: 650; }
+.studyChart svg { width: 100%; display: block; margin-top: 7px; }
+.studyChart svg text { fill: #63716b; font-size: 10px; }
+.chartLegend { display: flex; flex-wrap: wrap; gap: 12px; }
+.chartLegend span { font-size: 12px; display: flex; align-items: center; gap: 6px; }
+.chartLegend i { width: 10px; height: 10px; border-radius: 3px; }
+.assessment { margin-top: 12px; padding: 10px; border-radius: 9px; background: white; }
+.assessment p { font-size: 12px; }
+.assessment progress, .aiGrades progress { display: block; accent-color: #22816c; width: 100%; height: 8px; margin: 7px 0; }
+.aiGrades > div { margin: 8px 0; }
+.aiGrades span { display: flex; justify-content: space-between; gap: 6px; font-size: 12px; }
+.aiThinking { color: var(--muted); display: flex; gap: 10px; align-items: center; }
+.aiPulse { width: 9px; height: 9px; border-radius: 50%; background: var(--coral); animation: aiPulse 1s infinite alternate; }
+@keyframes aiPulse { to { opacity: .25; } }
+.aiOpen { color: #ab3519; background: #ffede6; border-color: #efb4a1; }
+@media (max-width: 760px) {
+  .assistantModal .dialogBody { padding: 11px; }
+  .assistantLayout { grid-template-columns: 1fr; grid-template-rows: auto minmax(0,1fr); height: 78dvh; }
+  .assistantSide { display: flex; flex-flow: row wrap; gap: 7px; padding: 8px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .assistantIdentity, .contextCard, .aiGrades, .skillMenu h4 { display: none; }
+  .skillMenu { display: flex; overflow: auto; gap: 3px; width: 100%; }
+  .skillMenu button { flex: none; white-space: nowrap; font-size: 11px; }
+  .connectionToggle { min-height: 31px; font-size: 12px; width: auto; }
+  .assistantMessages { padding: 10px; }
+  .quickSkills button { padding: 8px; font-size: 11px; }
+  .assistantInput { padding: 8px; }
+}
+.mobileContext { display: none; }
+@media (max-width: 760px) {
+  .assistantIdentity { display: flex; flex: 1 1 100%; gap: 7px; }
+  .assistantIdentity .assistantIcon { width: 30px; height: 30px; border-radius: 9px; }
+  .assistantIdentity .assistantIcon svg { width: 18px; height: 18px; }
+  .assistantIdentity h3 { font-size: 13px; }
+  .assistantIdentity p { display: none; }
+  .mobileContext { display: block; font-size: 11px; }
+  .assistantWelcome { margin: 0; }
+}
+
+@media (max-width: 760px) {
+  .assistantLayout.settingsOpen .skillMenu { display: none; }
+  .assistantLayout.settingsOpen .assistantInput, .assistantLayout.settingsOpen .assistantFoot { display: none; }
+  .assistantLayout.settingsOpen .assistantChat { grid-template-rows: auto minmax(0, 1fr); }
+  .assistantLayout.settingsOpen .assistantWelcome { display: none; }
+  .assistantLayout.settingsOpen .assistantMessages { padding: 8px; }
+  .assistantLayout.settingsOpen .aiConnection { gap: 7px; padding: 10px; }
+  .assistantLayout.settingsOpen .aiConnection input { padding: 9px; margin-top: 3px; }
+  .assistantHeader { min-height: 37px; padding: 3px 8px; }
+  .assistantLayout:not(.settingsOpen) .assistantSide { gap: 3px; }
+  .assistantLayout:not(.settingsOpen) .connectionToggle { min-height: 26px; padding: 0 8px; }
+  .assistantLayout:not(.settingsOpen) .assistantInput textarea { min-height: 42px; }
+  .assistantLayout:not(.settingsOpen) .assistantFoot { display: none; }
+  .assistantLayout:not(.settingsOpen) .assistantChat { grid-template-rows: auto minmax(0,1fr) auto; }
+}

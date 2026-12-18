@@ -19,7 +19,7 @@ export function Auth({ done, close, saving }: AuthProps) {
   const [signup, setSignup] = useState(false)
   const [visible, setVisible] = useState(false)
   const { busy, run, error, setError } = useTask()
-  const heading = signup ? 'Создать аккаунт' : 'Войти в Полку'
+  const heading = signup ? 'Создать аккаунт' : 'Войти в UniCloud'
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     const data = new FormData(e.currentTarget)
@@ -94,7 +94,7 @@ export function Auth({ done, close, saving }: AuthProps) {
           <h2>
             Всё для учёбы
             <br />
-            на одной полке
+            в одном облаке
           </h2>
         </div>
         <div className="login">

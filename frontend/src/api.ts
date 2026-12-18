@@ -205,3 +205,30 @@ export function workspace(id: string, scope?: string) {
   }
 }
 export type Client = ReturnType<typeof workspace>
+
+export type AssistantMode = 'plan' | 'explain' | 'analogies' | 'report' | 'practice' | 'defense' | 'visualize'
+export type ChartData = {
+  title: string; x_label: string; y_label: string; kind: 'line' | 'bar' | 'scatter'
+  series: { name: string; points: [number, number][] }[]
+}
+export type AssistantAnswer = {
+  reply: string
+  sources: { id: string; material_id: string; title: string; page: number | null; kind: Format }[]
+  chart: ChartData | null
+  assessment: { topic: string; score: number; feedback: string } | null
+  context_count: number
+  revision: number
+}
+export type StudyTurn = { role: 'user' | 'assistant'; content: string; result?: AssistantAnswer }
+export function assistantApi(id: string) {
+  const base = '/workspaces/' + encodeURIComponent(id)
+  const folderPath = (folder: string) => base + '/folders/' + encodeURIComponent(folder) + '/assistant'
+  return {
+    check: (connection: { api_key: string; model: string }) =>
+      request<{ connected: boolean; model: string }>(base + '/assistant/connection', 'POST', connection),
+    info: (folder: string) => request<{ folder: string; materials: number; notes: number; ready: number; pending: number; revision: number; turns: StudyTurn[] }>(folderPath(folder)),
+    clear: (folder: string) => request<{ revision: number }>(folderPath(folder), 'DELETE'),
+    send: (folder: string, body: { api_key: string; model: string; mode: AssistantMode; message: string; revision: number }) =>
+      request<AssistantAnswer>(folderPath(folder), 'POST', body),
+  }
+}

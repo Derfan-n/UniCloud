@@ -28,6 +28,7 @@ import {
   X,
   BookmarkPlus,
   ArrowLeft,
+  GraduationCap,
 } from 'lucide-react'
 import {
   api,
@@ -51,6 +52,7 @@ import { Auth, MaterialForm, ImportStatus, NameForm, Share, type CopyItem } from
 import { Card, type Entry, Status } from './cards'
 import { Cat, color, Cover } from './art'
 import { Viewer } from './viewer'
+import { Assistant, ConnectionForm, type AiConnection } from './assistant'
 import {
   FolderName,
   FolderTile,
@@ -65,12 +67,14 @@ import {
 
 const pages = [
   ['all', 'Все материалы', LibraryBig],
+  ['points', 'Контрольные точки', GraduationCap],
   ['imported', 'Недавно скопированные', Copy],
   ['stars', 'Избранное', Star],
   ['recent', 'Недавние', Clock3],
 ] as const
 const params = new URLSearchParams(location.search)
 const deepLink = params.get('material')
+const linkPage = Number(params.get('page')) || undefined
 type Dialog =
   | 'auth'
   | 'saveAuth'
@@ -83,6 +87,7 @@ type Dialog =
   | 'share'
   | 'actions'
   | 'profile'
+  | 'assistant'
   | 'help'
   | 'view'
   | 'nav'
@@ -136,6 +141,7 @@ export function Library({ user, id, scope, login }: Props) {
   const client = useMemo(() => workspace(id, scope), [id, scope])
   const [data, setData] = useState<Data>()
   const [fatal, setFatal] = useState('')
+  const [aiConnection, setAiConnection] = useState<AiConnection>({ api_key: '', model: 'gpt-6-luna' })
   const [dialog, show] = useState<Dialog>(deepLink ? 'view' : null)
   const [current, focus] = useState<Entry>()
   const [editing, setEditing] = useState<Material>()
@@ -340,7 +346,7 @@ export function Library({ user, id, scope, login }: Props) {
       ? (found.folders ?? [])
       : []
     : !pinned && (!activeFolder || dragging)
-      ? subjectFolders.filter((f) => f.id !== activeFolder?.id).map((f) => ({ ...f, subject: '' }))
+      ? (tab === 'points' ? folders : subjectFolders).filter((f) => f.id !== activeFolder?.id).map((f) => ({ ...f, subject: tab === 'points' ? nameOf(subjects, f.subject_id) : '' }))
       : []
   const all = materials.map((m) => ({
     ...m,
@@ -353,6 +359,7 @@ export function Library({ user, id, scope, login }: Props) {
     ? (found?.items || []).map((h) => ({ tag: '', ...byId.get(h.material_id), ...h, id: h.material_id }))
     : all.filter((m) => {
         if (activeFolder) return m.folder_id === activeFolder.id
+        if (tab === 'points') return false
         if (tab === 'imported') return m.is_imported
         if (tab === 'stars') return stars.includes(m.id)
         if (tab === 'recent') return recent.includes(m.id)
@@ -367,7 +374,7 @@ export function Library({ user, id, scope, login }: Props) {
   const headingCount =
     !q && currentSubject && !activeFolder && !tag && !format
       ? materials.filter((m) => m.subject_id === currentSubject.id).length
-      : items.length + (q ? visibleFolders.length : 0)
+      : items.length + (q || tab === 'points' ? visibleFolders.length : 0)
   const waiting = q && found?.query !== q
   function goFolder(item: FolderData) {
     reset(item.subject_id)
@@ -717,6 +724,11 @@ export function Library({ user, id, scope, login }: Props) {
               {title} {!waiting && (!q || !found?.error) && <small>{headingCount}</small>}
             </h1>
             <div className="folderButtons">
+              {!guest && activeFolder && !q && (
+                <button className="outline aiOpen" onClick={() => show('assistant')}>
+                  <GraduationCap /> Подготовиться с ИИ
+                </button>
+              )}
               {!q &&
                 (activeFolder ? (
                   guest ? (
@@ -817,7 +829,7 @@ export function Library({ user, id, scope, login }: Props) {
           </div>
           {visibleFolders.length > 0 && (
             <section className="folderSection" aria-label="Папки">
-              <h2>{dragging && activeFolder ? 'Другие папки предмета' : 'Папки'}</h2>
+              <h2>{dragging && activeFolder ? 'Другие папки предмета' : tab === 'points' ? 'Выберите контрольную точку' : 'Папки'}</h2>
               <div className={'folderGrid ' + (list ? 'folderList' : '')}>
                 {visibleFolders.map((item) => (
                   <FolderTile
@@ -895,7 +907,9 @@ export function Library({ user, id, scope, login }: Props) {
                 />
               ))}
             </div>
-          ) : q && visibleFolders.length ? null : q || tag || format ? (
+          ) : (q || tab === 'points') && visibleFolders.length ? null : tab === 'points' && !q ? (
+            <Empty title='Контрольных точек пока нет'><p>Создайте предмет и папку с учебными материалами.</p></Empty>
+          ) : q || tag || format ? (
             <Empty title="Ничего не найдено">
               <p>Попробуйте другие слова или измените фильтры.</p>
               <button className="outline" onClick={() => reset(tab)}>
@@ -921,7 +935,7 @@ export function Library({ user, id, scope, login }: Props) {
                 <Cover name="История" />
                 <Cover name="Математика" />
               </div>
-              <h2>Поставьте на полку первый материал</h2>
+              <h2>Добавьте первый учебный материал</h2>
               <p>
                 Загрузите лекцию, фото конспекта или создайте заметку. Поиск найдёт нужный фрагмент
                 внутри.
@@ -955,7 +969,7 @@ export function Library({ user, id, scope, login }: Props) {
         </div>
       )}
       {dialog === 'nav' && (
-        <Modal title="Полка" kind="drawer" close={close}>
+        <Modal title="UniCloud" kind="drawer" close={close}>
           {sidebar}
         </Modal>
       )}
@@ -982,6 +996,7 @@ export function Library({ user, id, scope, login }: Props) {
           <div className="stack">
             {guest && <a href="/">Моя база</a>}
             <p>Избранное и недавние материалы хранятся в этом браузере.</p>
+            {!guest && <ConnectionForm workspaceId={id} connection={aiConnection} update={setAiConnection} />}
             <Alert>{error}</Alert>
             <button
               disabled={busy}
@@ -1002,11 +1017,15 @@ export function Library({ user, id, scope, login }: Props) {
       {(dialog === 'auth' || dialog === 'saveAuth') && (
         <Auth done={authenticated} saving={dialog === 'saveAuth'} close={close} />
       )}
+      {dialog === 'assistant' && activeFolder && user && !guest && (
+        <Assistant key={activeFolder.id} workspaceId={id} folder={activeFolder}
+          subject={currentSubject?.name || ''} connection={aiConnection} updateConnection={setAiConnection} close={close} />
+      )}
       {dialog === 'view' && (
         <Viewer
           id={current?.id || deepLink!}
           title={current?.title || 'Материал'}
-          page={current?.page}
+          page={current?.page || linkPage}
           pages={current?.pages}
           client={client}
           close={close}

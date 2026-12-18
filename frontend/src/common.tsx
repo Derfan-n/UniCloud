@@ -87,7 +87,7 @@ export function Brand() {
   return (
     <div className="brand">
       <img width="38" height="38" src="/mark.svg" alt="" />
-      Полка
+      UniCloud
     </div>
   )
 }
