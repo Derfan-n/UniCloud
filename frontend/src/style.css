@@ -1394,3 +1394,210 @@ canvas:not([hidden]) {
     height: 34px;
   }
 }
+
+/* Folders and organization hints use the same surfaces as material cards. */
+.folderButtons,
+.folderTrail {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.folderButtons > button {
+  max-width: 100%;
+  white-space: normal;
+}
+.folderButtons > svg {
+  color: var(--coral);
+  flex: none;
+  width: 18px;
+}
+.folderTrail {
+  color: var(--muted);
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+.folderTrail svg {
+  width: 16px;
+  height: 16px;
+}
+.folderSection {
+  margin-bottom: 20px;
+}
+.folderSection h2,
+.folderSectionTitle {
+  font-size: 16px;
+  letter-spacing: -0.02em;
+  margin: 0 0 12px;
+}
+.folderGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr));
+  gap: 12px;
+}
+.folderList {
+  grid-template-columns: 1fr;
+}
+.folderTile {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  background: white;
+  padding-right: 8px;
+  min-width: 0;
+  box-shadow: var(--shadow);
+}
+.folderOpen {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+  display: flex;
+  gap: 11px;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 14px;
+}
+.folderOpen > svg {
+  color: var(--coral);
+  background: var(--tint);
+  border-radius: 9px;
+  width: 38px;
+  height: 38px;
+  padding: 9px;
+  flex: 0 0 auto;
+}
+.folderOpen strong,
+.folderOpen small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.folderOpen small,
+.inlineProposal small {
+  color: var(--muted);
+}
+.folderOver,
+.folderTile:has(.folderOpen:hover) {
+  border-color: var(--coral);
+}
+.card[draggable='true'] .open {
+  cursor: grab;
+}
+.folderSelect {
+  position: absolute;
+  top: 11px;
+  right: 51px;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid #acaaa5;
+  background: white;
+  color: var(--ink);
+}
+.folderSelect svg {
+  width: 18px;
+}
+.folderSelect[aria-pressed='true'] {
+  border-color: var(--coral);
+  background: var(--coral);
+  color: white;
+}
+.folderSelect:focus-visible {
+  outline: 2px solid var(--red);
+  outline-offset: 3px;
+}
+.list .folderSelect {
+  top: calc(50% - 16px);
+  right: 94px;
+}
+@media (min-width: 731px) {
+  .list .card:has(.folderSelect) {
+    padding-right: 135px;
+  }
+}
+.folderDrop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px dashed var(--coral);
+  border-radius: 10px;
+  color: var(--red);
+  margin: 0 0 12px;
+  padding: 12px;
+}
+.proposalStrip {
+  margin-top: 16px;
+  padding: 10px 12px;
+  background: #fff4ed;
+  border: 1px solid #f4d6c6;
+  border-radius: 12px;
+}
+.proposalStrip > .folderButtons > .outline {
+  margin-left: auto;
+}
+.inlineProposal {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 9px;
+  border-top: 1px solid #f4d6c6;
+  overflow-wrap: anywhere;
+}
+.inlineProposal small {
+  display: block;
+}
+.proposalChoice {
+  display: grid;
+  gap: 9px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.proposalChoice:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.proposalChoice h3 {
+  margin: 0;
+}
+.proposalItems {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 9px;
+}
+.proposalItems label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 7px;
+  overflow-wrap: anywhere;
+}
+.proposalItems label input[type='checkbox'] {
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  flex: none;
+  accent-color: var(--coral);
+}
+@media (max-width: 730px) {
+  .heading {
+    flex-wrap: wrap;
+  }
+  .heading .folderButtons {
+    margin-left: auto;
+  }
+  .list .folderSelect {
+    right: 43px;
+    top: 10px;
+  }
+  .list .card:has(.folderSelect) .desc {
+    padding-right: 66px;
+  }
+}

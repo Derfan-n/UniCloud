@@ -10,12 +10,12 @@ import './style.css'
 const token = location.pathname.match(/^\/share\/([^/]+)\/?$/)?.[1]
 function App() {
   const [user, setUser] = useState<Account | null>()
-  const [shared, setShared] = useState('')
+  const [shared, setShared] = useState<{ workspace_id: string; folder_id?: string | null }>()
   const [error, setError] = useState('')
   useEffect(() => {
     async function init() {
       const me = await api.me()
-      if (token) setShared((await api.accept(token)).workspace_id)
+      if (token) setShared(await api.accept(token))
       setUser(me)
     }
     void init().catch((e) =>
@@ -43,6 +43,13 @@ function App() {
       </main>
     )
   if (!user && !shared) return <Auth done={setUser} />
-  return <Library id={shared || user!.workspace_id} user={user} login={setUser} />
+  return (
+    <Library
+      id={shared?.workspace_id || user!.workspace_id}
+      scope={shared?.folder_id || undefined}
+      user={user}
+      login={setUser}
+    />
+  )
 }
 createRoot(document.getElementById('root')!).render(<App />)

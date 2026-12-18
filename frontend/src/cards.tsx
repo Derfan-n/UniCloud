@@ -1,13 +1,5 @@
-import {
-  Check,
-  CloudAlert,
-  Clock3,
-  Ellipsis,
-  FileText,
-  Image,
-  NotebookPen,
-  Star,
-} from 'lucide-react'
+import type { DragEvent } from 'react'
+import { Check, CloudAlert, Clock3, Ellipsis, FileText, Image, NotebookPen, Star } from 'lucide-react'
 import { formats, type Material, type Hit } from './api'
 import { Cover, color } from './art'
 import { cap } from './common'
@@ -15,6 +7,7 @@ import { cap } from './common'
 export type Entry = Pick<Material, 'id' | 'title' | 'file_type' | 'open_url'> &
   Partial<Pick<Material, 'author' | 'status'>> & {
     subject: string
+    folder_name?: string | null
     tag: string
     page?: Hit['page']
     pages?: Hit['pages']
@@ -42,6 +35,9 @@ export function Card({
   toggle,
   open,
   more,
+  ownerSelection,
+  dragStart,
+  dragEnd,
 }: {
   item: Entry
   guest: boolean
@@ -50,11 +46,19 @@ export function Card({
   toggle: () => void
   open: () => void
   more: () => void
+  ownerSelection?: () => void
+  dragStart?: (event: DragEvent) => void
+  dragEnd?: () => void
 }) {
   const format = item.file_type
   const Icon = format === 'note' ? NotebookPen : format === 'jpg' || format === 'png' ? Image : FileText
   return (
-    <article className={'card ' + (selected ? 'chosen' : '')}>
+    <article
+      className={'card ' + (selected ? 'chosen' : '')}
+      draggable={!!dragStart}
+      onDragStart={dragStart}
+      onDragEnd={dragEnd}
+    >
       <div className="visual">
         <Cover name={item.subject} />
         <span className={'format ' + format}>
@@ -66,6 +70,7 @@ export function Card({
         <div className="subject">
           <i style={{ background: color(item.subject) }} />
           {item.subject}
+          {item.folder_name ? ' / ' + item.folder_name : ''}
         </div>
         <h3>{item.title}</h3>
         {item.snippet && <p className="snippet">{item.snippet}</p>}
@@ -94,6 +99,17 @@ export function Card({
       >
         {guest ? selected ? <Check /> : null : <Star fill={favorite ? 'currentColor' : 'none'} />}
       </button>
+      {ownerSelection && (
+        <button
+          className="folderSelect icon"
+          type="button"
+          aria-label={'Выбрать для перемещения ' + item.title}
+          aria-pressed={selected}
+          onClick={ownerSelection}
+        >
+          {selected ? <Check /> : null}
+        </button>
+      )}
       <button className="more icon" onClick={more} aria-label={'Действия · ' + item.title}>
         <Ellipsis />
       </button>

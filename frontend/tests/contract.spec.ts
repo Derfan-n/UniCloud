@@ -68,6 +68,7 @@ async function mock(page: Page, guest = false, rows = materials) {
     if (!path) return json({ name: 'Учебная база', can_edit: !guest })
     if (path === '/subjects') return json(subjects)
     if (path === '/tags') return json(tags)
+    if (path === '/folders' || path.endsWith('/organization')) return json([])
     if (path === '/materials')
       return req.method() === 'POST'
         ? json({ error: { code: 'unsupported_file_type', message: 'Файл повреждён' } }, 415)

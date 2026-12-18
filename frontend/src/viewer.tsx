@@ -168,20 +168,20 @@ export function Viewer({ client, id, page, pages, title, close }: Props) {
           ) : (
             <>
               {item.file_type === 'pdf' ? (
-                <Pdf url={item.open_url} start={page || 1} pages={pages} />
+                <Pdf url={client.scoped(item.open_url)} start={page || 1} pages={pages} />
               ) : item.file_type === 'docx' ? (
                 <Suspense fallback={<Loading label="Открываем Word…" />}>
-                  <Docx key={item.open_url} url={item.open_url} />
+                  <Docx key={client.scoped(item.open_url)} url={client.scoped(item.open_url)} />
                 </Suspense>
               ) : (
                 <img
                   className="photo"
                   alt={item.title}
-                  src={item.open_url}
+                  src={client.scoped(item.open_url)}
                   onError={() => setError('Не удалось загрузить фото.')}
                 />
               )}
-              <a className="download" href={item.open_url} download>
+              <a className="download" href={client.scoped(item.open_url)} download>
                 <Download />
                 Скачать {item.file_type.toUpperCase()}
               </a>

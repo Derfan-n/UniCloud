@@ -1,6 +1,29 @@
 export type Account = { user_id: string; workspace_id: string }
 export type Named = { id: string; name: string }
-export type Workspace = Named & { can_edit: boolean }
+export type Workspace = Named & { can_edit: boolean; folder_id?: string | null }
+export type Folder = Named & { subject_id: string; material_count: number }
+export type FolderHit = Folder & { subject: string }
+export type Proposal = {
+  id: string
+  folder_id: string | null
+  name: string
+  reason: string
+  material_ids: string[]
+  snoozed: boolean
+}
+export type OrganizationAction = {
+  action: 'accept' | 'dismiss' | 'snooze'
+  name?: string
+  material_ids?: string[]
+}
+export type MoveRequest = {
+  subject_id: string
+  material_ids: string[]
+  folder_id?: string | null
+  name?: string
+  request_id: string
+  expected_folders: Record<string, string | null>
+}
 export const formats = { pdf: 'PDF', docx: 'DOCX', jpg: 'JPG', png: 'PNG', note: 'Заметка' }
 export type Format = keyof typeof formats
 export type Material = {
@@ -8,6 +31,7 @@ export type Material = {
   title: string
   subject_id: string
   tag_id: string | null
+  folder_id?: string | null
   is_imported: boolean
   file_type: Format
   author: string | null
@@ -15,10 +39,15 @@ export type Material = {
   open_url: string
   status: 'pending' | 'ready' | 'failed'
 }
-export type MaterialChanges = Partial<Pick<Material, 'title' | 'author' | 'subject_id' | 'tag_id'>>
+export type MaterialChanges = Partial<
+  Pick<Material, 'title' | 'author' | 'subject_id' | 'tag_id' | 'folder_id'>
+>
 export type Hit = Pick<Material, 'title' | 'file_type' | 'open_url'> & {
   material_id: string
   subject: string
+  subject_id?: string
+  folder_id?: string | null
+  folder_name?: string | null
   snippet: string | null
   page: number | null
   pages?: number[]
@@ -80,36 +109,94 @@ export const api = {
     request<Account>(signup ? '/auth/register' : '/auth/login', 'POST', { email, password }),
   logout: () => request<void>('/auth/logout', 'POST'),
   accept: (token: string) =>
-    request<{ workspace_id: string }>('/share/' + encodeURIComponent(token) + '/accept', 'POST'),
+    request<{ workspace_id: string; folder_id?: string | null }>(
+      '/share/' + encodeURIComponent(token) + '/accept',
+      'POST',
+    ),
 }
-export function workspace(id: string) {
+export function workspace(id: string, scope?: string) {
   const base = '/workspaces/' + encodeURIComponent(id)
+  function scoped(path: string) {
+    if (!scope) return path
+    const url = new URL(path, location.origin)
+    url.searchParams.set('scope_folder_id', scope)
+    return url.pathname + url.search + url.hash
+  }
   return {
-    info: (signal?: AbortSignal) => request<Workspace>(base, 'GET', undefined, signal),
-    subjects: (signal?: AbortSignal) => request<Named[]>(base + '/subjects', 'GET', undefined, signal),
-    tags: (signal?: AbortSignal) => request<Named[]>(base + '/tags', 'GET', undefined, signal),
+    scoped,
+    info: (signal?: AbortSignal) => request<Workspace>(scoped(base), 'GET', undefined, signal),
+    subjects: (signal?: AbortSignal) =>
+      request<Named[]>(scoped(base + '/subjects'), 'GET', undefined, signal),
+    tags: (signal?: AbortSignal) => request<Named[]>(scoped(base + '/tags'), 'GET', undefined, signal),
     createTag: (name: string) => request<Named>(base + '/tags', 'POST', { name }),
     createSubject: (name: string) => request<Named>(base + '/subjects', 'POST', { name }),
+    folders: (signal?: AbortSignal) =>
+      request<Folder[]>(scoped(base + '/folders'), 'GET', undefined, signal),
+    createFolder: (subject_id: string, name: string) =>
+      request<Folder>(base + '/folders', 'POST', { subject_id, name }),
+    renameFolder: (folder: string, name: string) =>
+      request<Folder>(base + '/folders/' + encodeURIComponent(folder), 'PATCH', { name }),
+    removeFolder: (folder: string) =>
+      request<void>(base + '/folders/' + encodeURIComponent(folder), 'DELETE'),
+    move: (body: MoveRequest) =>
+      request<{ folder: Folder | null; material_ids: string[] }>(base + '/folders/move', 'POST', body),
+    proposals: (subject: string, signal?: AbortSignal) =>
+      request<Proposal[]>(
+        base + '/subjects/' + encodeURIComponent(subject) + '/organization',
+        'GET',
+        undefined,
+        signal,
+      ),
+    organize: (subject: string, proposal: string, body: OrganizationAction) =>
+      request<unknown>(
+        base +
+          '/subjects/' +
+          encodeURIComponent(subject) +
+          '/organization/' +
+          encodeURIComponent(proposal),
+        'POST',
+        body,
+      ),
     materials: (signal?: AbortSignal) =>
-      request<Material[]>(base + '/materials', 'GET', undefined, signal),
+      request<Material[]>(scoped(base + '/materials'), 'GET', undefined, signal),
     material: (mid: string, signal?: AbortSignal) =>
-      request<Material>(base + '/materials/' + encodeURIComponent(mid), 'GET', undefined, signal),
+      request<Material>(
+        scoped(base + '/materials/' + encodeURIComponent(mid)),
+        'GET',
+        undefined,
+        signal,
+      ),
     add: (data: FormData) => request<Material>(base + '/materials', 'POST', data),
     update: (mid: string, changes: MaterialChanges) =>
       request<Material>(base + '/materials/' + encodeURIComponent(mid), 'PATCH', changes),
     remove: (mid: string) => request<void>(base + '/materials/' + encodeURIComponent(mid), 'DELETE'),
     search: (query: string, signal: AbortSignal) =>
-      request<{ items: Hit[] }>(
-        base + '/search?q=' + encodeURIComponent(query),
+      request<{ items: Hit[]; folders?: FolderHit[] }>(
+        scoped(base + '/search?q=' + encodeURIComponent(query)),
         'GET',
         undefined,
         signal,
       ),
-    share: () => request<{ url: string }>(base + '/share-link', 'POST'),
-    revoke: () => request<void>(base + '/share-link', 'DELETE'),
-    save: (source_workspace_id: string, ids: string[]) =>
+    share: (folder?: string) =>
+      request<{ url: string }>(
+        base + (folder ? '/folders/' + encodeURIComponent(folder) : '') + '/share-link',
+        'POST',
+      ),
+    revoke: (folder?: string) =>
+      request<void>(
+        base + (folder ? '/folders/' + encodeURIComponent(folder) : '') + '/share-link',
+        'DELETE',
+      ),
+    saveFolder: (source_workspace_id: string, source_folder_id: string, scope_folder_id?: string) =>
       request<{ items: ImportResult[] }>(base + '/imports', 'POST', {
         source_workspace_id,
+        source_folder_id,
+        scope_folder_id,
+      }),
+    save: (source_workspace_id: string, ids: string[], scope_folder_id?: string) =>
+      request<{ items: ImportResult[] }>(base + '/imports', 'POST', {
+        source_workspace_id,
+        scope_folder_id,
         items: ids.map((material_id) => ({ material_id })),
       }),
   }
