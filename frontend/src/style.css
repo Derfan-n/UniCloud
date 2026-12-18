@@ -286,8 +286,8 @@ header {
   display: none;
 }
 .search {
-  width: min(65%, 750px);
-  margin-right: auto;
+  flex: 1;
+  min-width: 0;
   gap: 12px;
   padding: 0 14px 0 17px;
   background: white;
@@ -303,6 +303,7 @@ header {
 }
 .search input {
   flex: 1;
+  min-width: 0;
   background: none;
   border: none;
   padding: 0;
@@ -684,6 +685,51 @@ h3 {
   margin-top: 12px;
   font-size: 14px;
 }
+.selectionActions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.selectionActions .danger {
+  color: var(--red);
+}
+.friendLinks {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  list-style: none;
+}
+.friendLinks li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+}
+.friendLinks small {
+  display: block;
+}
+.friendLinks .icon {
+  flex-shrink: 0;
+}
+.friendLinkTabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.friendLinkTabs button {
+  flex: 1 1 auto;
+  min-height: 38px;
+}
+.friendLinkTabs button[aria-pressed='true'] {
+  border-color: #efb4a1;
+  background: #ffe3d6;
+  color: #bc3716;
+}
 .center,
 .empty,
 .loading,
@@ -1063,7 +1109,7 @@ canvas:not([hidden]) {
   }
   .search {
     order: 5;
-    width: 100%;
+    flex: 0 0 100%;
   }
   .mobile .brand {
     font-size: 25px;
@@ -1105,7 +1151,6 @@ canvas:not([hidden]) {
   .long,
   .search kbd,
   .profile > svg,
-  .share span,
   .sort span {
     display: none;
   }
@@ -1144,10 +1189,6 @@ canvas:not([hidden]) {
     padding-inline: 12px;
     min-height: 41px;
     gap: 5px;
-  }
-  .share {
-    padding: 0;
-    width: 40px;
   }
   .profile span {
     width: 40px;

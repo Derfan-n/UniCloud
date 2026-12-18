@@ -11,6 +11,7 @@ import {
   Folder,
   FolderInput,
   FolderPlus,
+  History,
   Move,
   Keyboard,
   LayoutGrid,
@@ -46,6 +47,7 @@ import {
   type ImportResult,
   type Material,
   type Named,
+  type StudySelection,
   type Workspace,
 } from './api'
 import { Alert, Brand, cap, Empty, Loading, Modal, nameOf, Picker, useTask } from './common'
@@ -53,7 +55,8 @@ import { Auth, MaterialForm, ImportStatus, NameForm, Share, type CopyItem } from
 import { Card, type Entry, Status } from './cards'
 import { Cat, color, Cover } from './art'
 import { Viewer } from './viewer'
-import { Assistant, ChatGPTConnectionForm, returnedFromChatGPT, useChatGPTPlan } from './assistant'
+import { FriendLinks } from './friend-links'
+import { Assistant, ChatGPTConnectionForm, ChatHistory, returnedFromChatGPT, useChatGPTPlan, useChatHistory } from './assistant'
 import {
   FolderName,
   FolderTile,
@@ -68,7 +71,7 @@ import {
 
 const pages = [
   ['all', 'Все материалы', LibraryBig],
-  ['ai', 'ИИ', Sparkles],
+  ['ai', 'Цифровой помощник', Sparkles],
   ['imported', 'Недавно скопированные', Copy],
   ['stars', 'Избранное', Star],
   ['recent', 'Недавние', Clock3],
@@ -85,10 +88,12 @@ type Dialog =
   | 'delete'
   | 'subject'
   | 'tag'
-  | 'share'
+  | 'friends'
+  | 'saveFriend'
   | 'actions'
   | 'profile'
   | 'help'
+  | 'history'
   | 'view'
   | 'nav'
   | 'folderNew'
@@ -100,7 +105,7 @@ type Dialog =
   | 'drop'
   | 'proposals'
   | null
-type Props = { user: Account | null; id: string; scope?: string; login: (u: Account) => void }
+type Props = { user: Account | null; id: string; scope?: string; shareToken?: string; login: (u: Account) => void }
 type Selection = CopyItem & { origin?: Pick<Material, 'subject_id' | 'folder_id'> }
 
 function sameLocation(a: Pick<Material, 'subject_id' | 'folder_id'>, b: Material) {
@@ -148,12 +153,12 @@ function Avatar() {
   )
 }
 
-export function Library({ user, id, scope, login }: Props) {
+export function Library({ user, id, scope, shareToken, login }: Props) {
   const client = useMemo(() => workspace(id, scope), [id, scope])
   const [data, setData] = useState<Data>()
   const [fatal, setFatal] = useState('')
   const chatgpt = useChatGPTPlan(id, user?.workspace_id === id && !scope)
-  const [studyKey, setStudyKey] = useState<{ kind: 'folder' | 'material'; id: string }>()
+  const [studyKey, setStudyKey] = useState<StudySelection>()
   const [dialog, show] = useState<Dialog>(deepLink ? 'view' : returnedFromChatGPT ? 'profile' : null)
   const [current, focus] = useState<Entry>()
   const [editing, setEditing] = useState<Material>()
@@ -183,6 +188,7 @@ export function Library({ user, id, scope, login }: Props) {
     error?: string
   }>()
   const [selected, select] = useState<Selection[]>([])
+  const [toDelete, setToDelete] = useState<CopyItem[]>([])
   const [batch, setBatch] = useState<CopyItem[]>([])
   const [batchFolder, setBatchFolder] = useState<string>()
   const [results, setResults] = useState<ImportResult[]>()
@@ -190,9 +196,12 @@ export function Library({ user, id, scope, login }: Props) {
   const [recent, setRecent] = useIds('polka/recent/' + id)
   const [notice, notify] = useState('')
   const [revision, reload] = useState(0)
+  const [historyVersion, setHistoryVersion] = useState(0)
   const { busy, run, error, setError } = useTask()
   const pinned = scope || data?.info.folder_id
   const guest = !!pinned || !data?.info.can_edit
+  const studyMode = tab === 'ai' && !guest
+  const chatHistory = useChatHistory(id, studyMode, historyVersion)
   const activeFolder = data?.folders.find((f) => f.id === (pinned || folder))
   const subjectID = activeFolder?.subject_id || tab
   const currentSubject = data?.subjects.find((s) => s.id === subjectID)
@@ -203,6 +212,7 @@ export function Library({ user, id, scope, login }: Props) {
   function close() {
     if (dialog === 'view' && deepLink) history.replaceState(null, '', location.pathname)
     if (dialog === 'edit') setEditing(undefined)
+    if (dialog === 'delete') setToDelete([])
     show(null)
     setError('')
   }
@@ -383,12 +393,20 @@ export function Library({ user, id, scope, login }: Props) {
       kind: 'folder' as const, id: item.id, label: item.name, subject: nameOf(subjects, item.subject_id),
     })),
   ] : []
-  const studySource = studySources.find((item) => item.kind === studyKey?.kind && item.id === studyKey.id)
+  const studyFiles = studyKey?.kind === 'materials' ? studyKey.ids.flatMap((id) => {
+    const file = studySources.find((item) => item.kind === 'material' && item.id === id)
+    return file ? [file] : []
+  }) : []
+  const studySource = studyKey?.kind === 'materials'
+    ? studyFiles.length === studyKey.ids.length ? { kind: 'materials' as const, files: studyFiles } : undefined
+    : studySources.find((item) => item.kind === studyKey?.kind && item.id === studyKey.id)
   function openAI(kind?: 'material' | 'folder', sourceId?: string) {
     setStudyKey(kind && sourceId ? { kind, id: sourceId } : undefined)
     reset('ai')
   }
   const byId = new Map(all.map((m) => [m.id, m]))
+  const hasStudySelection = tab === 'all' && selected.length > 0
+  const canMove = selected.every((item) => item.origin?.subject_id === selected[0].origin?.subject_id)
   const matches: Entry[] = q
     ? (found?.items || []).map((h) => ({ tag: '', ...byId.get(h.material_id), ...h, id: h.material_id }))
     : all.filter((m) => {
@@ -423,9 +441,7 @@ export function Library({ user, id, scope, login }: Props) {
     if (!row) return
     if (selected.some((c) => c.id === item.id)) {
       select(selected.filter((c) => c.id !== item.id))
-    } else if (selected.length >= 100) notify('За раз можно переместить до 100 материалов.')
-    else if (selected.length && byId.get(selected[0].id)?.subject_id !== row.subject_id)
-      notify('Для переноса выберите материалы из одного предмета.')
+    } else if (selected.length >= 100) notify('За раз можно выбрать до 100 материалов.')
     else {
       const origin = { subject_id: row.subject_id, folder_id: row.folder_id }
       select([...selected, { id: item.id, title: item.title, origin }])
@@ -444,6 +460,10 @@ export function Library({ user, id, scope, login }: Props) {
   function beginMove(copies: CopyItem[]) {
     const rows = chosenRows(copies)
     if (!rows.length) return
+    if (rows.some((row) => row.subject_id !== rows[0].subject_id)) {
+      notify('Для переноса выберите материалы из одного предмета.')
+      return
+    }
     setToMove(rows)
     show('move')
   }
@@ -508,6 +528,32 @@ export function Library({ user, id, scope, login }: Props) {
     if (!guest) setRecent([item.id, ...recent.filter((id) => id !== item.id)].slice(0, 50))
     focus(item)
     show('view')
+  }
+  function studySelected() {
+    if (selected.length === 1) openAI('material', selected[0].id)
+    else {
+      setStudyKey({ kind: 'materials', ids: selected.map((item) => item.id) })
+      reset('ai')
+    }
+  }
+
+  async function deleteSelected() {
+    const ids = toDelete.map((item) => item.id)
+    if (ids.length === 1) await client.remove(ids[0])
+    else await client.removeMaterials(ids)
+    const removed = new Set(ids)
+    setData((previous) => previous && {
+      ...previous,
+      materials: previous.materials.filter((item) => !removed.has(item.id)),
+    })
+    setFound((previous) => previous && {
+      ...previous,
+      items: previous.items.filter((item) => !removed.has(item.material_id)),
+    })
+    unselect(ids)
+    close()
+    refresh()
+    notify(ids.length === 1 ? 'Материал удалён' : 'Материалы удалены')
   }
 
   // Start the POST from the user's action (or the login callback), never from a render effect.
@@ -594,7 +640,12 @@ export function Library({ user, id, scope, login }: Props) {
                 {label}
               </button>
             ))}
-        {!pinned && (
+        {user && (
+          <button onClick={() => show('friends')}>
+            <Link2 /> Дружественные ссылки
+          </button>
+        )}
+        {!studyMode && !pinned && (
           <div className="subHead">
             Предметы
             {!guest && (
@@ -604,7 +655,7 @@ export function Library({ user, id, scope, login }: Props) {
             )}
           </div>
         )}
-        {!pinned &&
+        {!studyMode && !pinned &&
           subjects.map((s) => (
             <button
               key={s.id}
@@ -617,7 +668,7 @@ export function Library({ user, id, scope, login }: Props) {
               <small>{materials.filter((m) => m.subject_id === s.id).length}</small>
             </button>
           ))}
-        {!subjects.length && !guest && !pinned && (
+        {!studyMode && !subjects.length && !guest && !pinned && (
           <button onClick={() => show('subject')}>
             <Plus />
             Новый предмет
@@ -625,7 +676,7 @@ export function Library({ user, id, scope, login }: Props) {
         )}
       </nav>
       <div className="sideEnd">
-        <Cat />
+        {!studyMode && <Cat />}
         <button onClick={() => show('help')}>
           <Keyboard />
           Быстрые клавиши
@@ -674,8 +725,15 @@ export function Library({ user, id, scope, login }: Props) {
       {mode ? <List /> : <LayoutGrid />}
     </button>
   )
+  const historyProps = {
+    chats: chatHistory?.chats,
+    error: chatHistory?.error,
+    sources: studySources,
+    selected: studyKey,
+    choose: (item: StudySelection) => { setStudyKey(item); close() },
+  }
   return (
-    <div className={tab === 'ai' && !guest ? 'shell studyShell' : 'shell'}>
+    <div className={studyMode ? 'shell studyShell' : 'shell'}>
       <aside>
         <Brand />
         {sidebar}
@@ -688,7 +746,7 @@ export function Library({ user, id, scope, login }: Props) {
           <div className="mobile">
             <Brand />
           </div>
-          {tab === 'ai' && !guest ? <div className="studyHeaderSpace" /> : <div className="search">
+          {studyMode ? <div className="studyHeaderSpace" /> : <div className="search">
             <Search />
             <input
               ref={search}
@@ -719,12 +777,12 @@ export function Library({ user, id, scope, login }: Props) {
               <kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'} K</kbd>
             )}
           </div>}
-          {!guest ? (
-            <button className="outline share" aria-label="Поделиться" onClick={() => show('share')}>
-              <Link2 />
-              <span>Поделиться</span>
+          {studyMode && (
+            <button type="button" className="icon mobile" aria-label="История чатов" onClick={() => show('history')}>
+              <History />
             </button>
-          ) : user ? (
+          )}
+          {guest && (user ? (
             <a className="outline" href="/">
               <ArrowLeft />
               Моя база
@@ -733,7 +791,7 @@ export function Library({ user, id, scope, login }: Props) {
             <button className="outline" onClick={() => show('auth')}>
               Войти
             </button>
-          )}
+          ))}
           {user && (
             <button className="profile" aria-label="Аккаунт" onClick={() => show('profile')}>
               <Avatar />
@@ -741,9 +799,15 @@ export function Library({ user, id, scope, login }: Props) {
             </button>
           )}
         </header>
-        {tab === 'ai' && !guest ? (
-          <Assistant workspaceId={id} source={studySource} sources={studySources}
-            onSource={setStudyKey} chatgpt={chatgpt} onAccount={() => show('profile')} />
+        {studyMode ? (
+          <div className="studyLayout">
+            <div className="studyHistoryPane">
+              <ChatHistory {...historyProps} />
+            </div>
+            <Assistant workspaceId={id} source={studySource} sources={studySources}
+              onSource={setStudyKey} chatgpt={chatgpt} onAccount={() => show('profile')}
+              onHistoryChange={() => setHistoryVersion((version) => version + 1)} />
+          </div>
         ) : <section className="content">
           {guest && (
             <div className="guest">
@@ -773,9 +837,18 @@ export function Library({ user, id, scope, login }: Props) {
               ) : title}
             </h1>
             <div className="folderButtons">
-              {!guest && !q && (
-                <button className="outline aiOpen" onClick={() => activeFolder ? openAI('folder', activeFolder.id) : openAI()}>
-                  <GraduationCap /> Подготовиться с ИИ
+              {!guest && (!q || hasStudySelection) && (
+                <button className="outline" onClick={() => {
+                  if (hasStudySelection) studySelected()
+                  else if (activeFolder) openAI('folder', activeFolder.id)
+                  else openAI()
+                }}>
+                  <GraduationCap /> Подготовиться с помощником{hasStudySelection ? ' (' + selected.length + ')' : ''}
+                </button>
+              )}
+              {guest && user && shareToken && user.workspace_id !== id && (
+                <button className="outline" onClick={() => show('saveFriend')}>
+                  <Link2 /> Сохранить ссылку
                 </button>
               )}
               {!q &&
@@ -821,14 +894,22 @@ export function Library({ user, id, scope, login }: Props) {
           )}
           {!guest && selected.length > 0 && (
             <div className="selection folderButtons">
-              <button className="outline" onClick={() => beginMove(selected)}>
-                <FolderInput />
-                Переместить выбранные ({selected.length})
-              </button>
-              <button className="link" onClick={() => select([])}>
-                <X />
-                Снять выбор
-              </button>
+              {canMove && (
+                <button className="outline" onClick={() => beginMove(selected)}>
+                  <FolderInput />
+                  Переместить выбранные ({selected.length})
+                </button>
+              )}
+              <div className="selectionActions">
+                <button className="link" onClick={() => select([])}>
+                  <X />
+                  Снять выбор
+                </button>
+                <button className="link danger" onClick={() => { setToDelete(selected); show('delete') }}>
+                  <Trash2 />
+                  Удалить
+                </button>
+              </div>
             </div>
           )}
           {proposalSubject && (
@@ -935,7 +1016,7 @@ export function Library({ user, id, scope, login }: Props) {
                       ? (event) => {
                           startFolderDrag(
                             event,
-                            selected.some((c) => c.id === item.id)
+                            canMove && selected.some((c) => c.id === item.id)
                               ? selected.map((c) => c.id)
                               : [item.id],
                           )
@@ -1016,6 +1097,15 @@ export function Library({ user, id, scope, login }: Props) {
           {sidebar}
         </Modal>
       )}
+      {studyMode && dialog === 'history' && (
+        <Modal title="История чатов" kind="studyHistoryDialog" close={close}>
+          <ChatHistory {...historyProps} showHeading={false} />
+        </Modal>
+      )}
+      {user && (dialog === 'friends' || dialog === 'saveFriend') && (
+        <FriendLinks token={dialog === 'saveFriend' ? shareToken : undefined}
+          close={close} ownClient={guest ? workspace(user.workspace_id) : client} />
+      )}
       {dialog === 'help' && (
         <Modal title="Быстрые клавиши" close={close}>
           <div className="shortcuts">
@@ -1083,10 +1173,6 @@ export function Library({ user, id, scope, login }: Props) {
             </p>
             <Status item={current} />
             <Alert>{error}</Alert>
-            <button disabled={busy} onClick={() => open(current)}>
-              <Eye />
-              Открыть
-            </button>
             {current.file_type !== 'note' && (
               <a href={client.scoped(current.open_url)} download>
                 <Download />
@@ -1102,7 +1188,7 @@ export function Library({ user, id, scope, login }: Props) {
               <>
                 <button disabled={busy} onClick={() => openAI('material', current.id)}>
                   <GraduationCap />
-                  Подготовиться с ИИ
+                  Подготовиться с помощником
                 </button>
                 <button disabled={busy} onClick={() => edit(current)}>
                   <Pencil />
@@ -1111,10 +1197,6 @@ export function Library({ user, id, scope, login }: Props) {
                 <button disabled={busy} onClick={() => beginMove(menuBatch)}>
                   <FolderInput />
                   Переместить в папку
-                </button>
-                <button disabled={busy} onClick={() => show('delete')}>
-                  <Trash2 />
-                  Удалить материал
                 </button>
               </>
             )}
@@ -1269,7 +1351,6 @@ export function Library({ user, id, scope, login }: Props) {
               }}
             />
           )}
-          {dialog === 'share' && <Share client={client} close={close} />}
           {(dialog === 'add' || (dialog === 'edit' && editing)) && (
             <MaterialForm
               material={dialog === 'edit' ? editing : undefined}
@@ -1307,9 +1388,13 @@ export function Library({ user, id, scope, login }: Props) {
               }}
             />
           )}
-          {dialog === 'delete' && current && (
-            <Modal title="Удалить материал?" close={close} busy={busy}>
-              <p>«{current.title}» исчезнет из вашей базы. Сохранённые друзьями копии останутся.</p>
+          {dialog === 'delete' && toDelete.length > 0 && (
+            <Modal title={toDelete.length === 1 ? 'Удалить материал?' : 'Удалить выбранные материалы?'} close={close} busy={busy}>
+              <p>
+                {toDelete.length === 1 ? `«${toDelete[0].title}» исчезнет из вашей базы.`
+                  : `Из вашей базы исчезнут выбранные материалы (${toDelete.length}).`}{' '}
+                Сохранённые друзьями копии останутся.
+              </p>
               <Alert>{error}</Alert>
               <div className="actions">
                 <button disabled={busy} onClick={close}>
@@ -1318,15 +1403,7 @@ export function Library({ user, id, scope, login }: Props) {
                 <button
                   className="primary"
                   disabled={busy}
-                  onClick={() =>
-                    void run(async () => {
-                      await client.remove(current.id)
-                      unselect([current.id])
-                      close()
-                      refresh()
-                      notify('Материал удалён')
-                    })
-                  }
+                  onClick={() => void run(deleteSelected)}
                 >
                   Удалить
                 </button>

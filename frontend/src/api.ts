@@ -1,4 +1,5 @@
 export type Account = { user_id: string; workspace_id: string; email?: string }
+export type FriendLink = { id: string; name: string; path: string | null }
 export type Named = { id: string; name: string }
 export type Workspace = Named & { can_edit: boolean; folder_id?: string | null }
 export type Folder = Named & { subject_id: string; material_count: number }
@@ -116,6 +117,12 @@ export const api = {
       '/share/' + encodeURIComponent(token) + '/accept',
       'POST',
     ),
+  friendLinks: (signal?: AbortSignal) =>
+    request<FriendLink[]>('/friend-links', 'GET', undefined, signal),
+  saveFriendLink: (token: string, name: string) =>
+    request<FriendLink>('/friend-links', 'POST', { token, name }),
+  removeFriendLink: (id: string) =>
+    request<void>('/friend-links/' + encodeURIComponent(id), 'DELETE'),
 }
 export function workspace(id: string, scope?: string) {
   const base = '/workspaces/' + encodeURIComponent(id)
@@ -173,6 +180,8 @@ export function workspace(id: string, scope?: string) {
     update: (mid: string, changes: MaterialChanges) =>
       request<Material>(base + '/materials/' + encodeURIComponent(mid), 'PATCH', changes),
     remove: (mid: string) => request<void>(base + '/materials/' + encodeURIComponent(mid), 'DELETE'),
+    removeMaterials: (material_ids: string[]) =>
+      request<void>(base + '/materials', 'DELETE', { material_ids }),
     search: (query: string, signal: AbortSignal) =>
       request<{ items: Hit[]; folders?: FolderHit[] }>(
         scoped(base + '/search?q=' + encodeURIComponent(query)),
@@ -220,19 +229,30 @@ export type AssistantAnswer = {
   revision: number
 }
 export type StudySource = { kind: 'material' | 'folder'; id: string; label: string; subject: string; format?: string }
+export type StudyTarget = StudySource | { kind: 'materials'; files: StudySource[] }
+export type StudySelection = Pick<StudySource, 'kind' | 'id'> | { kind: 'materials'; ids: string[] }
+export type StudyConversation = { source: StudySelection; title: string; updated_at: string | null }
 export type StudyTurn = { role: 'user' | 'assistant'; content: string; result?: AssistantAnswer }
 export function assistantApi(id: string) {
   const base = '/workspaces/' + encodeURIComponent(id)
-  const sourcePath = (source: StudySource) => base + '/assistant?' + source.kind + '_id=' + encodeURIComponent(source.id)
+  const sourcePath = (source: StudyTarget) => {
+    const params = new URLSearchParams()
+    if (source.kind === 'materials') {
+      for (const file of source.files) params.append('material_ids', file.id)
+    } else params.set(source.kind + '_id', source.id)
+    return base + '/assistant?' + params
+  }
   const chatgpt = base + '/assistant/chatgpt'
   return {
     chatgptStatus: () => request<{ connected: boolean; email: string }>(chatgpt),
     chatgptStart: () => request<{ url: string }>(chatgpt + '/start', 'POST'),
     chatgptModels: () => request<{ id: string; name: string }[]>(chatgpt + '/models'),
     chatgptDisconnect: () => request<{ revoked: boolean }>(chatgpt, 'DELETE'),
-    info: (source: StudySource) => request<{ folder: string | null; materials: number; notes: number; ready: number; pending: number; revision: number; turns: StudyTurn[] }>(sourcePath(source)),
-    clear: (source: StudySource) => request<{ revision: number }>(sourcePath(source), 'DELETE'),
-    send: (source: StudySource, body: { provider: 'chatgpt'; model: string; mode: AssistantMode; message: string; revision: number }) =>
+    history: (signal?: AbortSignal) =>
+      request<StudyConversation[]>(base + '/assistant/history', 'GET', undefined, signal),
+    info: (source: StudyTarget) => request<{ folder: string | null; materials: number; notes: number; ready: number; pending: number; revision: number; turns: StudyTurn[] }>(sourcePath(source)),
+    clear: (source: StudyTarget) => request<{ revision: number }>(sourcePath(source), 'DELETE'),
+    send: (source: StudyTarget, body: { provider: 'chatgpt'; model: string; mode: AssistantMode; message: string; revision: number }) =>
       request<AssistantAnswer>(sourcePath(source), 'POST', body),
   }
 }

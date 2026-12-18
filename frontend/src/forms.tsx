@@ -487,92 +487,99 @@ export function MaterialForm({
   )
 }
 
-export function Share({ client, close, folder }: { client: Client; folder?: Folder } & Dismiss) {
+export function Share({ client, close, folder }: { client: Client; folder: Folder } & Dismiss) {
+  const task = useTask()
+  return (
+    <Modal title={'Поделиться папкой «' + folder.name + '»'} close={close} busy={task.busy}>
+      <ShareControls client={client} folder={folder} task={task} />
+    </Modal>
+  )
+}
+
+export function ShareControls({ client, folder, task }: {
+  client: Client
+  folder?: Folder
+  task: ReturnType<typeof useTask>
+}) {
   const [url, setUrl] = useState('')
   const [copied, setCopied] = useState(false)
   const [revoked, setRevoked] = useState(false)
   const input = useRef<HTMLInputElement>(null)
-  const { busy, run, error, setError } = useTask()
+  const { busy, run, error, setError } = task
   return (
-    <Modal
-      title={folder ? 'Поделиться папкой «' + folder.name + '»' : 'Поделиться базой'}
-      close={close}
-      busy={busy}
-    >
-      <div className="stack">
-        {folder ? (
-          <p>
-            Ссылка открывает только текущее содержимое этой папки: новые материалы появятся, а вынесенные
-            из папки станут недоступны.
-          </p>
-        ) : (
-          <p>
-            По ссылке можно читать, искать и сохранять к себе все материалы, включая те, что вы добавите
-            позже.
-          </p>
-        )}
-        {url ? (
-          <>
-            <input
-              ref={input}
-              value={url}
-              readOnly
-              aria-label={folder ? 'Ссылка на папку' : 'Ссылка на базу'}
-              onFocus={(e) => e.target.select()}
-            />
-            <button
-              className="primary"
-              onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(url)
-                  setCopied(true)
-                } catch {
-                  input.current?.select()
-                  setError('Скопируйте выделенную ссылку вручную.')
-                }
-              }}
-            >
-              {copied ? <Check /> : <Copy />}
-              {copied ? 'Скопировано' : 'Копировать ссылку'}
-            </button>
-          </>
-        ) : (
+    <div className="stack">
+      {folder ? (
+        <p>
+          Ссылка открывает только текущее содержимое этой папки: новые материалы появятся, а вынесенные
+          из папки станут недоступны.
+        </p>
+      ) : (
+        <p>
+          По ссылке можно читать, искать и сохранять к себе все материалы, включая те, что вы добавите
+          позже.
+        </p>
+      )}
+      {url ? (
+        <>
+          <input
+            ref={input}
+            value={url}
+            readOnly
+            aria-label={folder ? 'Ссылка на папку' : 'Ссылка на базу'}
+            onFocus={(e) => e.target.select()}
+          />
           <button
             className="primary"
-            disabled={busy}
-            onClick={() =>
-              run(async () => {
-                setUrl((await client.share(folder?.id)).url)
-                setRevoked(false)
-                setCopied(false)
-              })
-            }
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(url)
+                setCopied(true)
+              } catch {
+                input.current?.select()
+                setError('Скопируйте выделенную ссылку вручную.')
+              }
+            }}
           >
-            <Link2 />
-            {revoked ? 'Создать новую ссылку' : 'Получить ссылку'}
+            {copied ? <Check /> : <Copy />}
+            {copied ? 'Скопировано' : 'Копировать ссылку'}
           </button>
-        )}
-        {revoked ? (
-          <p role="status">Ссылка отозвана. Сохранённые копии останутся у получателей.</p>
-        ) : (
-          <button
-            className="link danger"
-            disabled={busy}
-            onClick={() =>
-              run(async () => {
-                await client.revoke(folder?.id)
-                setUrl('')
-                setRevoked(true)
-              })
-            }
-          >
-            <Link2Off />
-            Отозвать ссылку
-          </button>
-        )}
-        <Alert>{error}</Alert>
-      </div>
-    </Modal>
+        </>
+      ) : (
+        <button
+          className="primary"
+          disabled={busy}
+          onClick={() =>
+            run(async () => {
+              setUrl((await client.share(folder?.id)).url)
+              setRevoked(false)
+              setCopied(false)
+            })
+          }
+        >
+          <Link2 />
+          {revoked ? 'Создать новую ссылку' : 'Получить ссылку'}
+        </button>
+      )}
+      {revoked ? (
+        <p role="status">Ссылка отозвана. Сохранённые копии останутся у получателей.</p>
+      ) : (
+        <button
+          className="link danger"
+          disabled={busy}
+          onClick={() =>
+            run(async () => {
+              await client.revoke(folder?.id)
+              setUrl('')
+              setRevoked(true)
+            })
+          }
+        >
+          <Link2Off />
+          Отозвать ссылку
+        </button>
+      )}
+      <Alert>{error}</Alert>
+    </div>
   )
 }
 

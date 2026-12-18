@@ -75,6 +75,54 @@ def import_body(source, subject_id, *items):
     return body
 
 
+def test_friend_links_are_account_bookmarks_and_respect_revocation(scenario):
+    owner, friend, stranger = scenario.owner, scenario.browser(), scenario.browser()
+    _, base = register(owner)
+    _, friend_base = register(friend)
+    register(stranger)
+    title = "Лекции друга"
+    original = create(owner, base, subject(owner, base), note="Конспект для общего доступа")
+    accept_url = share(owner, base)
+    token = accept_url.split("/")[-2]
+    listing = "/api/friend-links"
+    body = {"token": token, "name": title}
+    assert scenario.browser().post(listing, json=body).status_code == 401
+    assert owner.post(listing, json=body).status_code == 422
+    bookmark = friend.post(listing, json=body).raise_for_status().json()
+    assert friend.post(listing, json={"token": token}).json() == bookmark
+    assert friend.get(listing).json() == [bookmark]
+    assert stranger.get(listing).json() == []
+    assert stranger.delete(listing + "/" + bookmark["id"]).status_code == 204
+    assert friend.get(listing).json() == [bookmark]
+
+    materials = base + "/materials"
+    assert friend.get(materials).status_code == 404
+    assert friend.post(accept_url).status_code == 200
+    copied = friend.post(friend_base + "/imports", json=import_body(base, None, {
+        "material_id": original["id"],
+    })).raise_for_status().json()
+    assert copied["items"][0]["status"] == "imported"
+    assert owner.delete(base + "/share-link").status_code == 204
+    assert friend.get(listing).json() == [bookmark | {"path": None}]
+    assert friend.post(accept_url).status_code == 404
+    assert friend.get(materials).status_code == 404
+    assert len(friend.get(friend_base + "/materials").json()) == 1
+    assert friend.delete(listing + "/" + bookmark["id"]).status_code == 204
+    assert friend.get(listing).json() == []
+
+    folder_subject = subject(owner, base, "Лабораторные")
+    folder = owner.post(base + "/folders", json={
+        "subject_id": folder_subject, "name": "Методички",
+    }).raise_for_status().json()
+    folder_url = base + "/folders/" + folder["id"]
+    link = owner.post(folder_url + "/share-link").raise_for_status().json()["url"]
+    saved_folder = friend.post(listing, json={"token": link.rsplit("/", 1)[-1]}).raise_for_status().json()
+    assert saved_folder["name"] == folder["name"]
+    assert friend.get(listing).json() == [saved_folder]
+    assert owner.delete(folder_url).status_code == 204
+    assert friend.get(listing).json() == [saved_folder | {"path": None}]
+
+
 def assert_tags(client, base, expected):
     response = client.get(base + "/tags")
     assert response.status_code == 200

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { BookOpen, ClipboardCheck, ChevronDown, FileText, FolderOpen, GraduationCap, KeyRound, Search, Send, Sparkles, Trash2, X } from 'lucide-react'
-import { assistantApi, message, workspace, type AssistantMode, type ChartData, type StudySource, type StudyTurn } from './api'
+import { assistantApi, message, workspace, type AssistantMode, type ChartData, type StudyConversation, type StudySelection, type StudySource, type StudyTarget, type StudyTurn } from './api'
 import { Alert, Modal } from './common'
 import './assistant.css'
 
@@ -53,7 +53,7 @@ export function ChatGPTConnectionForm({ workspaceId, chatgpt }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState(
-    signInResult === 'denied' ? 'Разреши использование тарифа ChatGPT, чтобы подключить ИИ.' :
+    signInResult === 'denied' ? 'Разреши использование тарифа ChatGPT, чтобы подключить цифрового помощника.' :
     signInResult === 'expired' ? 'Сессия входа истекла. Начни вход заново.' :
     signInResult === 'error' ? 'Не удалось завершить вход. Попробуй подключиться снова.' : '',
   )
@@ -79,7 +79,7 @@ export function ChatGPTConnectionForm({ workspaceId, chatgpt }: {
   }
   return <section className="aiConnection stack">
     <div><h3>Подключение ChatGPT</h3>
-      <p>ИИ использует лимиты твоего тарифа. Для ответов ChatGPT получает сообщения диалога и фрагменты выбранного материала.</p>
+      <p>Помощник использует лимиты твоего тарифа. Для ответов ChatGPT получает сообщения диалога и фрагменты выбранных материалов.</p>
     </div>
     {chatgpt.loading ? <p role="status">Проверяем подключение…</p> : chatgpt.plan ? <>
       <p className="aiSuccess" role="status">ChatGPT подключён{chatgpt.plan.email ? ' · ' + chatgpt.plan.email : ''}</p>
@@ -212,11 +212,73 @@ function SourcePicker({ workspaceId, kind, options, close, choose }: {
   )
 }
 
-export function Assistant({ workspaceId, source, sources, onSource, chatgpt, onAccount }: {
-  workspaceId: string; source?: StudySource; sources: StudySource[];
-  onSource: (source?: StudySource) => void; chatgpt: ChatGPTConnection; onAccount: () => void
+export function useChatHistory(workspaceId: string, enabled: boolean, version: number) {
+  const [result, setResult] = useState<{ workspaceId: string; chats?: StudyConversation[]; error?: string }>()
+  useEffect(() => {
+    if (!enabled) return
+    const controller = new AbortController()
+    assistantApi(workspaceId).history(controller.signal)
+      .then((chats) => {
+        if (!controller.signal.aborted) setResult({ workspaceId, chats })
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setResult({ workspaceId, error: message(e) })
+      })
+    return () => controller.abort()
+  }, [workspaceId, enabled, version])
+  return result?.workspaceId === workspaceId ? result : undefined
+}
+
+function selectionKey(source: StudySelection) {
+  return source.kind === 'materials' ? 'materials:' + [...source.ids].sort().join(',') : source.kind + ':' + source.id
+}
+
+export function ChatHistory({ chats, error, sources, selected, choose, showHeading = true }: {
+  chats?: StudyConversation[]
+  error?: string
+  sources: StudySource[]
+  selected?: StudySelection
+  choose: (source: StudySelection) => void
+  showHeading?: boolean
+}) {
+  const labels = new Map(sources.map((source) => [source.kind + ':' + source.id, source.label]))
+  const active = selected && selectionKey(selected)
+  return (
+    <section className="chatHistory" aria-label="История чатов">
+      {showHeading && <h2 className="chatHistoryTitle">История чатов</h2>}
+      <div className="chatHistoryList">
+        {error ? <Alert>{error}</Alert> : !chats ? <small role="status">Загружаем чаты…</small>
+          : !chats.length ? <small>Пока нет сохранённых чатов</small>
+          : chats.map(({ source, title, updated_at }) => {
+            const keys = source.kind === 'materials' ? source.ids.map((id) => 'material:' + id) : [source.kind + ':' + source.id]
+            const names = keys.map((key) => labels.get(key))
+            const available = names.every(Boolean)
+            const sourcesLabel = names.length > 3
+              ? names.slice(0, 3).join(', ') + ' и ещё ' + (names.length - 3)
+              : names.join(', ')
+            const label = title || sourcesLabel || 'Диалог'
+            const details = available ? sourcesLabel : 'Источник недоступен'
+            const key = selectionKey(source)
+            return (
+              <button key={key} type="button" aria-current={key === active ? 'true' : undefined}
+                title={[label, details, updated_at && new Date(updated_at).toLocaleDateString('ru-RU')].filter(Boolean).join(' · ')}
+                disabled={!available} onClick={() => choose(source)}>
+                <span className="chatHistoryLabel">{label}</span>
+              </button>
+            )
+          })}
+      </div>
+    </section>
+  )
+}
+
+export function Assistant({ workspaceId, source, sources, onSource, chatgpt, onAccount, onHistoryChange }: {
+  workspaceId: string; source?: StudyTarget; sources: StudySource[];
+  onSource: (source?: StudySelection) => void; chatgpt: ChatGPTConnection; onAccount: () => void
+  onHistoryChange: () => void
 }) {
   const [picker, setPicker] = useState<StudySource['kind']>()
+  const sourceKey = source?.kind === 'materials' ? source.files.map((file) => file.id).sort().join(',') : source?.id
   const pickActions = (
     <div className="studyContextActions">
       <button type="button" className={source ? 'outline' : 'primary'} onClick={() => setPicker('material')}>
@@ -228,21 +290,30 @@ export function Assistant({ workspaceId, source, sources, onSource, chatgpt, onA
     </div>
   )
   return (
-    <section className={source ? 'content studyPage' : 'content studyPage studyPageEmpty'} aria-label="ИИ">
-      <h1>ИИ</h1>
+    <section className={source ? 'content studyPage' : 'content studyPage studyPageEmpty'} aria-label="Цифровой помощник">
+      <h1>Цифровой помощник</h1>
       {source ? <>
         <div className="studyContext">
           <div className="studyContextTitle" aria-live="polite">
             {source.kind === 'folder' ? <FolderOpen size={18} /> : <FileText size={18} />}
-            <div><strong>{source.label}</strong><small>{source.subject}</small></div>
-            <button type="button" className="icon" aria-label="Убрать материал из чата" onClick={() => onSource()}>
+            {source.kind === 'materials' ? (
+              <div>
+                <strong>Выбранные файлы ({source.files.length})</strong>
+                <ul className="studySelectedFiles">{source.files.map((file) => (
+                  <li key={file.id}>{file.label}</li>
+                ))}</ul>
+              </div>
+            ) : <div><strong>{source.label}</strong><small>{source.subject}</small></div>}
+            <button type="button" className="icon"
+              aria-label={source.kind === 'materials' ? 'Убрать файлы из чата' : 'Убрать материал из чата'}
+              onClick={() => onSource()}>
               <X size={17} />
             </button>
           </div>
           {pickActions}
         </div>
-        <StudyChat key={source.kind + ':' + source.id} workspaceId={workspaceId}
-          source={source} chatgpt={chatgpt} onAccount={onAccount} />
+        <StudyChat key={source.kind + ':' + sourceKey} workspaceId={workspaceId}
+          source={source} sourceKey={sourceKey} chatgpt={chatgpt} onAccount={onAccount} onHistoryChange={onHistoryChange} />
       </> : (
         <div className="studyChatPanel studySourceGate">
           <div className="assistantWelcome">
@@ -259,8 +330,9 @@ export function Assistant({ workspaceId, source, sources, onSource, chatgpt, onA
   )
 }
 
-function StudyChat({ workspaceId, source, chatgpt, onAccount }: {
-  workspaceId: string; source: StudySource; chatgpt: ChatGPTConnection; onAccount: () => void
+function StudyChat({ workspaceId, source, sourceKey, chatgpt, onAccount, onHistoryChange }: {
+  workspaceId: string; source: StudyTarget; sourceKey?: string; chatgpt: ChatGPTConnection; onAccount: () => void
+  onHistoryChange: () => void
 }) {
   const [turns, setTurns] = useState<StudyTurn[]>([])
   const [revision, setRevision] = useState(0)
@@ -285,7 +357,7 @@ function StudyChat({ workspaceId, source, chatgpt, onAccount }: {
       setHistoryReady(true)
     }).catch((e) => { if (!disposed) setProblem(message(e)) })
     return () => { disposed = true }
-  }, [workspaceId, source.kind, source.id])
+  }, [workspaceId, source.kind, sourceKey])
   useEffect(() => {
     const pane = messages.current
     if (pane && (turns.length || busy)) pane.scrollTop = pane.scrollHeight
@@ -306,6 +378,7 @@ function StudyChat({ workspaceId, source, chatgpt, onAccount }: {
       })
       setTurns([...next, { role: 'assistant', content: result.reply, result }])
       setRevision(result.revision)
+      onHistoryChange()
     } catch (e) {
       setProblem(message(e))
       setTurns(turns)
@@ -317,7 +390,7 @@ function StudyChat({ workspaceId, source, chatgpt, onAccount }: {
   }
 
   async function clear() {
-    if (running.current || !window.confirm('Очистить этот диалог с ИИ?')) return
+    if (running.current || !window.confirm('Очистить этот диалог с помощником?')) return
     running.current = true
     setBusy(true)
     setProblem('')
@@ -325,12 +398,13 @@ function StudyChat({ workspaceId, source, chatgpt, onAccount }: {
       const result = await assistantApi(workspaceId).clear(source)
       setTurns([])
       setRevision(result.revision)
+      onHistoryChange()
     } catch (e) { setProblem(message(e)) }
     finally { running.current = false; setBusy(false) }
   }
 
   return (
-    <section className="studyChatPanel" aria-label="Чат с ИИ">
+    <section className="studyChatPanel" aria-label="Чат с цифровым помощником">
       {!!turns.length && <div className="assistantHeader">
         <span>Диалог</span>
         <button className="icon" title="Очистить диалог" aria-label="Очистить диалог" disabled={busy} onClick={() => void clear()}>
@@ -340,18 +414,26 @@ function StudyChat({ workspaceId, source, chatgpt, onAccount }: {
       <div ref={messages} className="assistantMessages" aria-live="polite">
         {!turns.length && <div className="assistantWelcome">
           <div className="assistantIcon"><Sparkles /></div>
-          <h2>Что разобрать по материалу?</h2>
-          <p>Задай вопрос по выбранному материалу.</p>
-          {connected && <div className="quickSkills">{skills.map(s =>
-            <button key={s.id} type="button" className={draft === s.prompt ? 'chosen' : ''}
-              disabled={busy} onClick={() => { setMode(s.id); setDraft(s.prompt); input.current?.focus({ preventScroll: true }) }}>
-              <s.icon /><span>{s.name}</span>
-            </button>,
-          )}</div>}
+          <h2>{source.kind === 'materials' ? 'Что разобрать по файлам?' : 'Что разобрать по материалу?'}</h2>
+          <p>{source.kind === 'materials' ? 'Задай вопрос по выбранным файлам.' : 'Задай вопрос по выбранному материалу.'}</p>
+          {connected && <div className="quickSkills">{skills.map((s) => {
+            const prompt = s.id === 'report' && source.kind === 'materials'
+              ? 'Кратко разбери главное в выбранных файлах.' : s.prompt
+            return (
+              <button key={s.id} type="button" className={draft === prompt ? 'chosen' : ''}
+                disabled={busy} onClick={() => {
+                  setMode(s.id)
+                  setDraft(prompt)
+                  input.current?.focus({ preventScroll: true })
+                }}>
+                <s.icon /><span>{s.name}</span>
+              </button>
+            )
+          })}</div>}
         </div>}
         {pending > 0 && !turns.length && <small>Часть материалов ещё индексируется.</small>}
         {turns.map((t, i) => <article key={i} className={'studyMessage ' + t.role}>
-          <div className="studyMessageLabel">{t.role === 'user' ? 'Вы' : 'ИИ'}</div><AnswerText content={t.content} />
+          <div className="studyMessageLabel">{t.role === 'user' ? 'Вы' : 'Цифровой помощник'}</div><AnswerText content={t.content} />
           {t.result?.chart && <StudyChart chart={t.result.chart} />}
           {t.result?.assessment && <div className="assessment"><strong>{t.result.assessment.topic} · {t.result.assessment.score}%</strong>
             <progress max="100" value={t.result.assessment.score} /><p>{t.result.assessment.feedback}</p></div>}
@@ -364,7 +446,7 @@ function StudyChat({ workspaceId, source, chatgpt, onAccount }: {
         {problem && <Alert>{problem}</Alert>}
       </div>
       <form className="assistantInput" onSubmit={(e: FormEvent) => { e.preventDefault(); void send(draft) }}>
-        <textarea ref={input} aria-label="Сообщение для ИИ" placeholder={connected ? "Напиши вопрос…" : "Подключи ChatGPT в аккаунте"} value={draft} maxLength={6000}
+        <textarea ref={input} aria-label="Сообщение помощнику" placeholder={connected ? "Напиши вопрос…" : "Подключи ChatGPT в аккаунте"} value={draft} maxLength={6000}
           disabled={busy || !connected} onChange={e => setDraft(e.target.value)}
           onKeyDown={e => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(draft) }

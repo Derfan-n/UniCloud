@@ -75,6 +75,10 @@ class ImportItem(BaseModel):
     title: Name | None = None
 
 
+class DeleteMaterialsBody(BaseModel):
+    material_ids: Annotated[list[UUID], Field(min_length=1, max_length=100)]
+
+
 class ImportBody(BaseModel):
     source_workspace_id: UUID
     subject_id: UUID | None = None
@@ -449,28 +453,43 @@ def patch_material(
         background.add_task(request_indexing, state, [row])
     return card(row)
 
-@router.delete("/materials/{material_id}", status_code=204, dependencies=Owners)
-def delete_material(workspace_id: UUID, material_id: UUID, state: Services) -> Response:
+def delete_material_rows(workspace_id: UUID, material_ids: list[UUID], state: Services) -> Response:
+    ids = list(set(material_ids))
     with state.documents.connection() as conn:
         serialize_creates(conn, workspace_id)
-        row = conn.execute(
-            "DELETE FROM materials WHERE workspace_id = %s AND id = %s "
-            "RETURNING storage_key, file_type",
-            (workspace_id, material_id),
-        ).fetchone()
-        if row is None:
+        rows = conn.execute(
+            "DELETE FROM materials WHERE workspace_id = %s AND id = ANY(%s) "
+            "RETURNING id, storage_key, file_type",
+            (workspace_id, ids),
+        ).fetchall()
+        if len(rows) != len(ids):
             raise not_found()
+        conn.execute(
+            "DELETE FROM assistant_conversations WHERE workspace_id = %s AND material_ids && %s",
+            (workspace_id, ids),
+        )
 
     # The committed row deletion revokes access and cascades to search jobs and
     # fragments. Only the original's own blob can be removed; imports have new keys.
-    if row["storage_key"]:
-        key = file_key(workspace_id, material_id, row["file_type"])
-        if row["storage_key"] == key:
-            try:
-                (state.settings.storage_root / key).unlink(missing_ok=True)
-            except OSError:
-                logger.warning("Could not remove deleted material file %s", material_id)
+    for row in rows:
+        if row["storage_key"]:
+            key = file_key(workspace_id, row["id"], row["file_type"])
+            if row["storage_key"] == key:
+                try:
+                    (state.settings.storage_root / key).unlink(missing_ok=True)
+                except OSError:
+                    logger.warning("Could not remove deleted material file %s", row["id"])
     return Response(status_code=204)
+
+
+@router.delete("/materials", status_code=204, dependencies=Owners)
+def delete_materials(workspace_id: UUID, body: DeleteMaterialsBody, state: Services) -> Response:
+    return delete_material_rows(workspace_id, body.material_ids, state)
+
+
+@router.delete("/materials/{material_id}", status_code=204, dependencies=Owners)
+def delete_material(workspace_id: UUID, material_id: UUID, state: Services) -> Response:
+    return delete_material_rows(workspace_id, [material_id], state)
 
 
 @router.get(

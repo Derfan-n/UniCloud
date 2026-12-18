@@ -48,7 +48,6 @@
 @media (prefers-reduced-motion: reduce) {
   .aiPulse { animation: none; }
 }
-.aiOpen { color: #ab3519; background: #ffede6; border-color: #efb4a1; }
 .studyHeaderSpace { flex: 1; }
 .studyShell {
   height: 100dvh;
@@ -62,17 +61,103 @@
   padding-bottom: max(10px, env(safe-area-inset-bottom));
 }
 .studyShell .workspace > header { height: 64px; padding-top: 0; flex-wrap: nowrap; gap: 12px; }
+.studyLayout {
+  --study-heading-size: clamp(24px, 3vw, 32px);
+  --study-heading-height: calc(var(--study-heading-size) * 1.15);
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+.studyHistoryPane {
+  display: none;
+}
+@media (min-width: 941px) {
+  .studyShell .workspace { max-width: none; padding-inline-start: 8px; }
+  .studyLayout {
+    grid-template-columns: clamp(172px, 12.5vw, 208px) minmax(0, 1fr);
+    gap: 12px;
+  }
+  .studyHistoryPane { display: flex; min-width: 0; min-height: 0; }
+}
 .studyShell .studyPage {
   display: grid;
   grid-template-rows: auto auto minmax(0, 1fr);
   gap: 10px;
+  min-width: 0;
   min-height: 0;
   width: 100%;
-  max-width: 1040px;
-  margin-inline: auto;
   padding-top: 0;
 }
-.studyPage h1 { font-size: clamp(24px, 3vw, 32px); line-height: 1.15; }
+.studyPage h1 {
+  font-size: var(--study-heading-size);
+  line-height: var(--study-heading-height);
+}
+.chatHistory {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+}
+.chatHistoryTitle {
+  display: flex;
+  align-items: center;
+  min-height: var(--study-heading-height);
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: 0.045em;
+  text-transform: uppercase;
+  padding-inline: 10px;
+}
+.chatHistoryList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow: hidden auto;
+  padding: 2px;
+}
+.chatHistoryList button {
+  flex: none;
+  min-width: 0;
+  justify-content: start;
+  text-align: left;
+  min-height: 34px;
+  padding: 0 8px;
+  overflow: hidden;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.chatHistoryList button:hover:enabled {
+  background: #ebe9e2;
+}
+.chatHistoryList button[aria-current] {
+  background: #ffe3d6;
+  color: #9c2f16;
+  font-weight: 650;
+}
+.chatHistoryLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chatHistoryList > small {
+  padding-inline: 10px;
+}
+.studyShell .sideEnd {
+  padding-top: 12px;
+}
+.studyHistoryDialog .chatHistoryList {
+  max-height: min(60dvh, 480px);
+}
+.studyHistoryDialog .chatHistoryList button {
+  min-height: 44px;
+}
 .studyContext, .studyContextActions, .studyContextTitle {
   display: flex; align-items: center; gap: 10px;
 }
@@ -87,6 +172,13 @@
 }
 .studyContextTitle { min-width: 0; overflow-wrap: anywhere; }
 .studyContextTitle small { display: block; }
+.studySelectedFiles {
+  max-height: 5rem;
+  margin: 4px 0 0;
+  padding-inline-start: 1.25em;
+  overflow: auto;
+  font-size: 13px;
+}
 .studyContextTitle > svg, .studyContextTitle > button { flex-shrink: 0; }
 .studyContextActions { flex-wrap: wrap; }
 .studyContextActions button { min-height: 38px; }

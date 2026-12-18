@@ -99,6 +99,7 @@ async function fixture(
     }
     const routePath = path.replace('/api/workspaces/w1', '')
     if (routePath === '/assistant') return json({ folder: null, turns: [], revision: 0, pending: 0 })
+    if (routePath === '/assistant/history') return json([])
     if (routePath === '/assistant/chatgpt') return json({ connected: false, email: '' })
     if (routePath === '/assistant/chatgpt/start')
       return json({ url: 'https://auth.openai.com/api/accounts/authorize?state=synthetic' })
@@ -158,6 +159,11 @@ async function fixture(
       }
     }
     if (routePath === '/materials' && action === 'GET') return json(relevant)
+    if (routePath === '/materials' && action === 'DELETE') {
+      const { material_ids } = req.postDataJSON()
+      rows = rows.filter((m) => !material_ids.includes(m.id))
+      return route.fulfill({ status: 204 })
+    }
     if (routePath === '/materials' && action === 'POST') {
       const body = req.postData() ?? ''
       seen.created.push(body)
@@ -346,7 +352,7 @@ test('Правка папки и удаление снимают выделен�
   const calls = await fixture(page)
   await openSubject(page)
   for (const name of [method, report])
-    await page.getByRole('button', { name: 'Выбрать для перемещения ' + name }).click()
+    await page.getByRole('button', { name: 'Выбрать ' + name }).click()
 
   await page.getByRole('button', { name: 'Действия · ' + method }).click()
   await page.getByRole('button', { name: 'Изменить' }).click()
@@ -359,16 +365,134 @@ test('Правка папки и удаление снимают выделен�
     expected_subject_id: subject.id,
   })
   await expect(page.getByRole('button', { name: 'Переместить выбранные (1)' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Выбрать для перемещения ' + report })).toHaveAttribute(
+  await expect(page.getByRole('button', { name: 'Выбрать ' + report })).toHaveAttribute(
     'aria-pressed',
     'true',
   )
 
-  await page.getByRole('button', { name: 'Действия · ' + report }).click()
-  await page.getByRole('button', { name: 'Удалить материал' }).click()
-  await page.getByRole('button', { name: 'Удалить', exact: true }).click()
+  await page.locator('.selection').getByRole('button', { name: 'Удалить', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Удалить', exact: true }).click()
   await expect(materialButton(page, report)).toHaveCount(0)
   await expect(page.getByRole('button', { name: /Переместить выбранные/ })).toHaveCount(0)
+})
+
+test('Карточка открывается по клику, выбранные материалы можно разобрать или удалить', async ({ page }) => {
+  await fixture(page)
+  const card = page.locator('.card').filter({ has: page.getByRole('heading', { name: method, exact: true }) })
+  await card.click({ position: { x: 30, y: 60 } })
+  await expect(page.getByRole('dialog')).toContainText(method)
+  await page.keyboard.press('Escape')
+  await card.getByRole('button', { name: 'Действия · ' + method }).click()
+  const menu = page.getByRole('dialog')
+  await expect(menu.getByRole('button', { name: 'Открыть', exact: true })).toHaveCount(0)
+  await expect(menu.getByRole('button', { name: /Удалить/ })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+
+  const study = page.getByRole('button', { name: /^Подготовиться с помощником/ })
+  await expect(study).toHaveText('Подготовиться с помощником')
+  for (const name of [method, secret])
+    await page.getByRole('button', { name: 'Выбрать ' + name }).click()
+  await expect(study).toHaveText('Подготовиться с помощником (2)')
+  await expect(study).toHaveClass('outline')
+  await expect(page.getByRole('button', { name: /^Разобрать файлы/ })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Переместить выбранные/ })).toHaveCount(0)
+  const request = page.waitForRequest((req) => new URL(req.url()).searchParams.has('material_ids'))
+  await study.click()
+  expect(new URL((await request).url()).searchParams.getAll('material_ids')).toEqual(['m1', 'm5'])
+  await expect(page.getByRole('heading', { name: 'Цифровой помощник', exact: true })).toBeVisible()
+  await expect(page.locator('.studySelectedFiles li')).toHaveText([method, secret])
+  await expect(page.getByRole('textbox', { name: 'Сообщение помощнику' })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Все материалы', exact: true }).click()
+  await page.setViewportSize({ width: 390, height: 844 })
+  for (const name of [method, secret])
+    await page.getByRole('button', { name: 'Выбрать ' + name }).click()
+  const selection = page.getByRole('button', { name: 'Снять выбор', exact: true })
+  const remove = page.locator('.selection').getByRole('button', { name: 'Удалить', exact: true })
+  const clearBox = (await selection.boundingBox())!
+  const deleteBox = (await remove.boundingBox())!
+  expect(deleteBox.x).toBeGreaterThan(clearBox.x)
+  expect(deleteBox.y).toBe(clearBox.y)
+  await remove.click()
+  const confirmation = page.getByRole('dialog', { name: 'Удалить выбранные материалы?' })
+  await confirmation.getByRole('button', { name: 'Отмена' }).click()
+  await expect(study).toBeVisible()
+  await remove.click()
+  const deletion = page.waitForRequest((req) => req.method() === 'DELETE' && req.url().endsWith('/materials'))
+  await confirmation.getByRole('button', { name: 'Удалить', exact: true }).click()
+  expect((await deletion).postDataJSON()).toEqual({ material_ids: ['m1', 'm5'] })
+  await expect(materialButton(page, method)).toHaveCount(0)
+  await expect(materialButton(page, secret)).toHaveCount(0)
+  await expect(materialButton(page, report)).toBeVisible()
+  await expect(study).toHaveText('Подготовиться с помощником')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+})
+
+test('История находится между меню и чатом и открывает диалог с несколькими файлами', async ({ page }) => {
+  await fixture(page)
+  await page.route('**/assistant/chatgpt', route => route.fulfill({ json: { connected: true, email: '' } }))
+  await page.route('**/assistant/chatgpt/models', route => route.fulfill({ json: [{ id: 'm', name: 'GPT' }] }))
+  let historyLoads = 0
+  await page.route('**/assistant/history', route => {
+    historyLoads++
+    return route.fulfill({ json: [{
+      source: { kind: 'materials', ids: ['m1', 'm5'] },
+      title: 'Как связаны эти материалы и что нужно повторить перед защитой лабораторной работы?',
+      updated_at: '2026-10-12T12:00:00Z',
+    }] })
+  })
+  await page.route('**/assistant?material_ids=*', route => route.request().method() === 'GET'
+    ? route.fulfill({ json: {
+        folder: null, pending: 0, revision: 1,
+        turns: [{ role: 'user', content: 'Как связаны эти материалы?' },
+          { role: 'assistant', content: 'Прошлый ответ' }],
+      } })
+    : route.fulfill({ json: { revision: 2, reply: 'Ответ на продолжение', sources: [] } }),
+  )
+
+  await page.setViewportSize({ width: 1738, height: 970 })
+  await page.goto('/?view=ai')
+  const menu = page.locator('aside')
+  const history = page.locator('main').getByRole('region', { name: 'История чатов' })
+  const assistant = page.getByRole('region', { name: 'Цифровой помощник' })
+  await expect(menu.getByRole('region', { name: 'История чатов' })).toHaveCount(0)
+  const savedChat = history.getByRole('button', { name: /Как связаны эти материалы/ })
+  await expect(savedChat).toBeVisible()
+  const label = savedChat.locator('.chatHistoryLabel')
+  await expect(label).toHaveCSS('text-overflow', 'ellipsis')
+  expect(await label.evaluate((item) => item.scrollWidth > item.clientWidth)).toBe(true)
+  expect(await history.locator('.chatHistoryList').evaluate((list) => list.scrollWidth <= list.clientWidth)).toBe(true)
+  const menuBox = (await menu.boundingBox())!
+  const historyBox = (await history.boundingBox())!
+  const assistantBox = (await assistant.boundingBox())!
+  expect(historyBox.x).toBeGreaterThanOrEqual(menuBox.x + menuBox.width)
+  expect(historyBox.x - menuBox.x - menuBox.width).toBeLessThanOrEqual(10)
+  expect(historyBox.x + historyBox.width).toBeLessThan(assistantBox.x)
+  expect(assistantBox.x - historyBox.x - historyBox.width).toBeLessThanOrEqual(14)
+  const historyTitle = (await history.getByRole('heading', { name: 'История чатов' }).boundingBox())!
+  const assistantTitle = (await assistant.getByRole('heading', { name: 'Цифровой помощник' }).boundingBox())!
+  expect(historyTitle.y).toBeCloseTo(assistantTitle.y)
+  expect(historyTitle.height).toBeCloseTo(assistantTitle.height)
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByRole('button', { name: 'Меню', exact: true }).click()
+  await expect(page.getByRole('dialog').getByRole('region', { name: 'История чатов' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  const openHistory = page.getByRole('button', { name: 'История чатов', exact: true })
+  const historyDialog = page.getByRole('dialog', { name: 'История чатов' })
+  await openHistory.click()
+  await historyDialog.getByRole('button', { name: /Как связаны эти материалы/ }).click()
+  await expect(historyDialog).toHaveCount(0)
+  await expect(page.locator('.studySelectedFiles li')).toHaveText([method, secret])
+  await expect(page.getByText('Прошлый ответ', { exact: true })).toBeVisible()
+  await page.getByRole('textbox', { name: 'Сообщение помощнику' }).fill('Продолжим')
+  const request = page.waitForRequest((req) => req.method() === 'POST' && req.url().includes('material_ids='))
+  await page.getByRole('button', { name: 'Отправить' }).click()
+  expect((await request).postDataJSON()).toMatchObject({ revision: 1, message: 'Продолжим' })
+  await expect(page.getByText('Ответ на продолжение', { exact: true })).toBeVisible()
+  await expect.poll(() => historyLoads).toBe(2)
+  await openHistory.click()
+  await expect(historyDialog.getByRole('button', { name: /Как связаны эти материалы/ })).toHaveAttribute('aria-current', 'true')
 })
 
 test('Множественный перенос в новую папку доступен на телефоне без мыши', async ({ page }) => {
@@ -377,7 +501,7 @@ test('Множественный перенос в новую папку дос�
   await page.getByRole('button', { name: 'Меню', exact: true }).click()
   await page.getByRole('dialog').getByRole('button', { name: /^ИСИТ/ }).click()
   for (const name of [method, report]) {
-    await page.getByRole('button', { name: 'Выбрать для перемещения ' + name }).focus()
+    await page.getByRole('button', { name: 'Выбрать ' + name }).focus()
     await page.keyboard.press('Space')
   }
   await page.getByRole('button', { name: 'Переместить выбранные (2)', exact: true }).click()
@@ -593,19 +717,19 @@ test('Просмотр по ссылке ограничен папкой, её �
 })
 
 
-test('Вкладка ИИ требует файл или папку перед открытием чата на мобильном', async ({ page }) => {
+test('Цифровой помощник предлагает выбрать файл или папку перед открытием чата на мобильном', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 })
   await fixture(page)
   await page.route('https://auth.openai.com/**', (route) =>
     route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<h1>Проверка перехода к ChatGPT</h1>' }),
   )
-  const entry = page.getByRole('button', { name: 'Подготовиться с ИИ', exact: true })
+  const entry = page.getByRole('button', { name: 'Подготовиться с помощником', exact: true })
   await expect(entry).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
   await entry.click()
-  await expect(page.getByRole('heading', { name: 'ИИ', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Цифровой помощник', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Выбери материал для разбора' })).toBeVisible()
-  await expect(page.getByRole('textbox', { name: 'Сообщение для ИИ' })).toHaveCount(0)
+  await expect(page.getByRole('textbox', { name: 'Сообщение помощнику' })).toHaveCount(0)
   await expect(page.getByRole('heading', { name: 'Подключение ChatGPT' })).toHaveCount(0)
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await page.getByRole('button', { name: 'Выбрать файл', exact: true }).click()
@@ -616,7 +740,7 @@ test('Вкладка ИИ требует файл или папку перед �
   await infoRequest
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(page.getByText(secret, { exact: true })).toBeVisible()
-  await expect(page.getByRole('textbox', { name: 'Сообщение для ИИ' })).toBeDisabled()
+  await expect(page.getByRole('textbox', { name: 'Сообщение помощнику' })).toBeDisabled()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
   await page.getByRole('button', { name: 'Аккаунт', exact: true }).click()
   await expect(page.getByRole('dialog').getByText('demo@example.test')).toBeVisible()

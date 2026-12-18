@@ -26,6 +26,11 @@ class Credentials(BaseModel):
     password: Annotated[str, StringConstraints(min_length=1, max_length=256)]
 
 
+class FriendLink(BaseModel):
+    token: Annotated[str, StringConstraints(min_length=1, max_length=200, pattern=r"^[A-Za-z0-9_-]+$")]
+    name: Annotated[str, StringConstraints(strip_whitespace=True, max_length=160, pattern=r"^[^\x00-\x1f]*$")] = ""
+
+
 def digest_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -280,12 +285,13 @@ def live_share_folder(state: State, workspace_id: UUID, folder_id: UUID | None):
         yield
         return
     with state.documents.connection() as conn:
-        if conn.execute(
-            "SELECT 1 FROM folders WHERE workspace_id = %s AND id = %s FOR KEY SHARE",
+        folder = conn.execute(
+            "SELECT name FROM folders WHERE workspace_id = %s AND id = %s FOR KEY SHARE",
             (workspace_id, folder_id),
-        ).fetchone() is None:
+        ).fetchone()
+        if folder is None:
             raise not_found()
-        yield
+        yield folder["name"]
 
 
 def revoke_link(state: State, workspace_id: UUID, folder_id: UUID | None):
@@ -378,3 +384,78 @@ def accept_share_link(
         "workspace_id": share["workspace_id"],
         **({"folder_id": share["folder_id"]} if share["folder_id"] is not None else {}),
     }
+
+
+@router.get("/friend-links")
+def friend_links(request: Request, state: Services):
+    with state.users.connection() as conn:
+        account = account_workspace(conn, request)
+        if account is None:
+            raise error(401, "authentication_required", "Войдите в аккаунт")
+        rows = conn.execute(
+            """
+            SELECT l.id, l.token, l.folder_id, l.revoked_at, f.name
+            FROM friend_links AS f JOIN share_links AS l ON l.id = f.share_link_id
+            WHERE f.account_id = %s ORDER BY f.saved_at DESC, l.id
+            """,
+            (account["owner_id"],),
+        ).fetchall()
+    folder_ids = [row["folder_id"] for row in rows if row["folder_id"] and not row["revoked_at"]]
+    folders = set()
+    if folder_ids:
+        with state.documents.connection() as conn:
+            folders = {row["id"] for row in conn.execute(
+                "SELECT id FROM folders WHERE id = ANY(%s)", (folder_ids,),
+            )}
+    return [{
+        "id": row["id"], "name": row["name"],
+        "path": (
+            f"/share/{row['token']}"
+            if not row["revoked_at"] and (row["folder_id"] is None or row["folder_id"] in folders)
+            else None
+        ),
+    } for row in rows]
+
+
+@router.post("/friend-links")
+def save_friend_link(body: FriendLink, request: Request, state: Services):
+    with state.users.connection() as conn:
+        account = account_workspace(conn, request)
+        if account is None:
+            raise error(401, "authentication_required", "Войдите в аккаунт")
+        share = conn.execute(
+            """
+            SELECT l.id, l.workspace_id, l.folder_id, w.name
+            FROM share_links AS l JOIN workspaces AS w ON w.id = l.workspace_id
+            WHERE l.token = %s AND l.revoked_at IS NULL FOR SHARE OF l
+            """,
+            (body.token,),
+        ).fetchone()
+        if share is None:
+            raise error(404, "share_closed", "Ссылка недействительна или доступ закрыт")
+        if share["workspace_id"] == account["id"]:
+            raise error(422, "own_share_link", "Вставьте ссылку на базу или папку друга")
+        with live_share_folder(state, share["workspace_id"], share["folder_id"]) as folder_name:
+            row = conn.execute(
+                """
+                INSERT INTO friend_links (account_id, share_link_id, name) VALUES (%s, %s, %s)
+                ON CONFLICT (account_id, share_link_id) DO UPDATE
+                SET name = COALESCE(NULLIF(%s, ''), friend_links.name), saved_at = now()
+                RETURNING name
+                """,
+                (account["owner_id"], share["id"], body.name or folder_name or share["name"], body.name),
+            ).fetchone()
+            conn.commit()
+    return {"id": share["id"], "name": row["name"], "path": f"/share/{body.token}"}
+
+
+@router.delete("/friend-links/{link_id}", status_code=204)
+def remove_friend_link(link_id: UUID, request: Request, state: Services):
+    with state.users.connection() as conn:
+        account = account_workspace(conn, request)
+        if account is None:
+            raise error(401, "authentication_required", "Войдите в аккаунт")
+        conn.execute(
+            "DELETE FROM friend_links WHERE account_id = %s AND share_link_id = %s",
+            (account["owner_id"], link_id),
+        )

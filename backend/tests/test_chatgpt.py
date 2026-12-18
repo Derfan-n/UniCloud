@@ -1,3 +1,4 @@
+import json
 from urllib.parse import parse_qs, urlsplit
 
 import jwt
@@ -109,3 +110,56 @@ def test_source_is_required_and_file_history_is_separate_from_folder(scenario, m
     owner.post(endpoint, params={"folder_id": folder}, json=body).raise_for_status()
     owner.delete(endpoint, params={"material_id": inside["id"]}).raise_for_status()
     assert len(owner.get(endpoint, params={"folder_id": folder}).json()["turns"]) == 2
+    assert [row["source"] for row in owner.get(endpoint + "/history").json()] == [
+        {"kind": "folder", "id": folder},
+    ]
+
+
+def test_selected_materials_share_context_and_are_deleted_atomically(scenario, monkeypatch):
+    from test_api import create
+
+    owner = scenario.owner
+    _, base = register(owner)
+    first = create(owner, base, subject(owner, base), title="Сигналы", note="Ряд Фурье")
+    second_subject = subject(owner, base, "Математика")
+    second = create(owner, base, second_subject, title="Предел", note="Предел последовательности")
+    untouched = create(owner, base, second_subject, title="Другое", note="Случайная величина")
+    other = scenario.browser()
+    _, foreign = register(other)
+    outside = create(other, foreign, subject(other, foreign), note="Чужая заметка")
+
+    def complete(workspace, state, model, instructions, messages):
+        context = json.loads(messages[0]["content"].split("\n", 1)[1])
+        assert {item["title"] for item in context["inventory"]} == {"Сигналы", "Предел"}
+        assert {item["content"] for item in context["sources"]} == {
+            "Ряд Фурье", "Предел последовательности",
+        }
+        return '{"reply":"Общий ответ","sources":["S1","S2"]}'
+
+    monkeypatch.setattr(chatgpt, "complete", complete)
+    endpoint = base + "/assistant"
+    ids = [first["id"], second["id"]]
+    query = {"material_ids": ids}
+    assert owner.get(endpoint, params=query).raise_for_status().json()["materials"] == 2
+    assert owner.get(endpoint, params={"material_ids": [first["id"], outside["id"]]}).status_code == 404
+    body = {"message": "Сопоставь материалы", "model": "gpt-6-test", "provider": "chatgpt"}
+    answer = owner.post(endpoint, params=query, json=body).raise_for_status().json()
+    assert {item["material_id"] for item in answer["sources"]} == set(ids)
+    reverse = owner.get(endpoint, params={"material_ids": ids[::-1]}).raise_for_status().json()
+    assert len(reverse["turns"]) == 2
+    assert owner.get(endpoint, params={"material_id": first["id"]}).json()["turns"] == []
+    chat = owner.get(endpoint + "/history").raise_for_status().json()[0]
+    assert chat["source"] == {"kind": "materials", "ids": sorted(ids)}
+    assert chat["title"] == body["message"]
+    assert chat["updated_at"]
+    assert other.get(endpoint + "/history").status_code == 404
+    followed_up = owner.post(endpoint, params=query, json=body | {"revision": 1})
+    assert followed_up.raise_for_status().json()["revision"] == 2
+
+    materials = base + "/materials"
+    assert owner.request("DELETE", materials, json={"material_ids": [*ids, outside["id"]]}).status_code == 404
+    assert owner.get(endpoint, params=query).json()["materials"] == 2
+    assert owner.request("DELETE", materials, json=query).status_code == 204
+    assert {item["id"] for item in owner.get(materials).json()} == {untouched["id"]}
+    assert owner.get(endpoint, params=query).status_code == 404
+    assert owner.get(endpoint + "/history").json() == []

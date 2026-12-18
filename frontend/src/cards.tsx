@@ -105,7 +105,7 @@ export function Card({
         <button
           className="folderSelect icon"
           type="button"
-          aria-label={'Выбрать для перемещения ' + item.title}
+          aria-label={'Выбрать ' + item.title}
           aria-pressed={selected}
           onClick={ownerSelection}
         >

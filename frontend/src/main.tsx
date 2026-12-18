@@ -47,6 +47,7 @@ function App() {
     <Library
       id={shared?.workspace_id || user!.workspace_id}
       scope={shared?.folder_id || undefined}
+      shareToken={token}
       user={user}
       login={setUser}
     />
