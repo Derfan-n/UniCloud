@@ -182,11 +182,17 @@ async function fixture(
     if (routePath.startsWith('/materials/')) {
       const row = relevant.find((m) => routePath === '/materials/' + m.id)
       if (!row) return json({}, 404)
+      if (action === 'DELETE') {
+        rows = rows.filter((m) => m.id !== row.id)
+        return route.fulfill({ status: 204 })
+      }
       if (action === 'PATCH') {
         const patch = req.postDataJSON()
-        seen.patched.push(patch)
+        seen.patched.push({ ...patch })
         if (patch.subject_id && patch.subject_id !== row.subject_id && !patch.folder_id)
           row.folder_id = null
+        delete patch.expected_folder_id
+        delete patch.expected_subject_id
         Object.assign(row, patch)
       }
       return json(row)
@@ -324,7 +330,41 @@ test('Форма исключает несовместимую папку пос
   await page.getByLabel('Название папки').fill('ПР7')
   await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  expect(calls.patched[0]).toMatchObject({ subject_id: otherSubject.id, folder_id: 'f3' })
+  expect(calls.patched[0]).toEqual({
+    subject_id: otherSubject.id,
+    folder_id: 'f3',
+    expected_subject_id: subject.id,
+    expected_folder_id: lab.id,
+  })
+})
+
+test('Правка папки и удаление снимают выделение только затронутых карточек', async ({ page }) => {
+  const calls = await fixture(page)
+  await openSubject(page)
+  for (const name of [method, report])
+    await page.getByRole('button', { name: 'Выбрать для перемещения ' + name }).click()
+
+  await page.getByRole('button', { name: 'Действия · ' + method }).click()
+  await page.getByRole('button', { name: 'Изменить' }).click()
+  await page.locator('select[name=folder_id]').selectOption(lab.id)
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect(materialButton(page, method)).toHaveCount(0)
+  expect(calls.patched[0]).toEqual({
+    folder_id: lab.id,
+    expected_folder_id: null,
+    expected_subject_id: subject.id,
+  })
+  await expect(page.getByRole('button', { name: 'Переместить выбранные (1)' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Выбрать для перемещения ' + report })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+
+  await page.getByRole('button', { name: 'Действия · ' + report }).click()
+  await page.getByRole('button', { name: 'Удалить материал' }).click()
+  await page.getByRole('button', { name: 'Удалить', exact: true }).click()
+  await expect(materialButton(page, report)).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Переместить выбранные/ })).toHaveCount(0)
 })
 
 test('Множественный перенос в новую папку доступен на телефоне без мыши', async ({ page }) => {
@@ -471,7 +511,11 @@ test('Явный выбор без папки отличается от загр
   await page.locator('select[name=folder_id]').selectOption('unfiled')
   await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  expect(calls.patched[0]).toEqual({ folder_id: null })
+  expect(calls.patched[0]).toEqual({
+    folder_id: null,
+    expected_folder_id: null,
+    expected_subject_id: subject.id,
+  })
 })
 
 test('Обычная смена предмета автоматически сбрасывает старую папку без явного отказа', async ({
@@ -486,7 +530,11 @@ test('Обычная смена предмета автоматически сб
   await expect(page.locator('select[name=folder_id]')).toHaveValue('')
   await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  expect(calls.patched[0]).toEqual({ subject_id: otherSubject.id })
+  expect(calls.patched[0]).toEqual({
+    subject_id: otherSubject.id,
+    expected_subject_id: subject.id,
+    expected_folder_id: lab.id,
+  })
 })
 
 test('Поиск показывает папку и материал с путём, старый запрос исчезает после переименования', async ({

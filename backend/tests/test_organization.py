@@ -152,6 +152,23 @@ def test_conflicting_title_and_filename_are_ignored_even_with_one_destination(sc
     assert available(client, url) == []
 
 
+@pytest.mark.parametrize("text_field", ["note_text", "extracted"])
+def test_title_work_number_conflicts_with_single_number_in_text(text_field):
+    material = {"title": "Отчёт ЛР4", text_field: "Лабораторная работа №5"}
+    assert organization.extract_evidence(material) is None
+
+    material[text_field] = "Лабораторная работа №4"
+    evidence = organization.extract_evidence(material)
+    assert evidence is not None and evidence.key == "lab:4"
+
+
+def test_conflicting_note_does_not_suggest_existing_folder(scenario):
+    client, _, base, sid, url = layout(scenario)
+    folder(client, base, sid, "ЛР4")
+    note(client, base, sid, "Отчёт ЛР4", text="Лабораторная работа №5")
+    assert available(client, url) == []
+
+
 def test_conflicting_work_numbers_and_same_tag_or_author_do_not_group(scenario):
     client, _, base, sid, url = layout(scenario)
     tag = client.post(base + "/tags", json={"name": "Связано"}).raise_for_status().json()["id"]
@@ -376,3 +393,26 @@ def test_late_local_index_uses_only_current_revision_and_ready_material(scenario
                 conn.execute("DROP SCHEMA search_index CASCADE")
             else:
                 conn.execute("DELETE FROM search_index.fragments WHERE workspace_id = %s", (w,))
+
+
+def test_teacher_or_tag_repeated_in_title_is_not_a_topic(scenario):
+    client, _, base, sid, url = layout(scenario)
+    tag = client.post(base + "/tags", json={"name": "К сдаче завтра"}).json()["id"]
+    for prefix in ("Отчёт", "Лекция"):
+        note(client, base, sid, prefix + " Иван Иванов", text=prefix, author="Иван Иванов")
+        note(client, base, sid, prefix + " К сдаче завтра", text=prefix, tag=tag)
+    assert available(client, url) == []
+
+
+def test_single_confirmed_material_keeps_number_for_custom_folder(scenario):
+    client, _, base, sid, url = layout(scenario)
+    a = note(client, base, sid, "Отчёт ЛР4")
+    note(client, base, sid, "Методичка ЛР4")
+    proposal, = available(client, url)
+    result = client.post(url + "/" + proposal["id"], json={
+        "action": "accept", "name": "Проектирование", "material_ids": [a["id"]]
+    }).raise_for_status().json()
+    new = note(client, base, sid, "Схема ЛР4")
+    followup, = available(client, url)
+    assert followup["folder_id"] == result["folder"]["id"]
+    assert followup["material_ids"] == [new["id"]]

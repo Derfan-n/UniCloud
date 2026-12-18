@@ -300,6 +300,10 @@ export function MaterialForm({
           (!folder && material.folder_id && subject === material.subject_id)
         )
           changes.folder_id = folder
+        if ('folder_id' in changes || 'subject_id' in changes) {
+          changes.expected_folder_id = material.folder_id ?? null
+          changes.expected_subject_id = material.subject_id
+        }
         if (tag !== material.tag_id) changes.tag_id = tag
         if ((author || null) !== material.author) changes.author = author || null
         if (!Object.keys(changes).length) return close()

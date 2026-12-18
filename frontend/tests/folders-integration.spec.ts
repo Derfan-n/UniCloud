@@ -76,6 +76,29 @@ test('Docker: создание из подсказки, позднее доба�
   await expect(button(page, 'Открыть Заметки к лабе 4')).toBeVisible()
 })
 
+test('Docker: принятая подсказка исключает скрытые карточки из следующего переноса', async ({
+  page,
+}) => {
+  await owner(page)
+  for (const name of ['Методичка ЛР4', 'Отчёт ЛР4', 'Отдельная заметка']) await add(page, name)
+  await button(page, 'Выбрать для перемещения Методичка ЛР4').click()
+  await button(page, 'Посмотреть').click()
+  await button(page, 'Создать и переместить').click()
+  await expect(page.getByText('Нет новых предложений.')).toBeVisible()
+  await button(page, 'Закрыть').click()
+  await expect(button(page, 'Открыть Методичка ЛР4')).toHaveCount(0)
+  await expect(button(page, /Переместить выбранные/)).toHaveCount(0)
+
+  await button(page, 'Выбрать для перемещения Отдельная заметка').click()
+  await button(page, 'Переместить выбранные (1)').click()
+  await page.getByLabel('Куда переместить').selectOption('new')
+  await page.getByLabel('Название папки').fill('Архив')
+  await button(page, 'Переместить').click()
+  await openFolder(page, 'Архив')
+  await expect(button(page, 'Открыть Отдельная заметка')).toBeVisible()
+  await expect(button(page, 'Открыть Методичка ЛР4')).toHaveCount(0)
+})
+
 test('Docker: ссылка только на папку, частичный импорт, повтор, отзыв и независимая копия', async ({
   page,
   browser,

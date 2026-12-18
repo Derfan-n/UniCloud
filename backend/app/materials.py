@@ -61,6 +61,8 @@ class TagBody(BaseModel):
 
 
 class MaterialPatch(TypedDict, total=False):
+    expected_folder_id: UUID | None
+    expected_subject_id: UUID
     title: Name
     author: Author | None
     subject_id: UUID
@@ -400,6 +402,10 @@ def patch_material(
     with state.documents.connection() as conn:
         serialize_creates(conn, workspace_id)
         current = get_material(conn, workspace_id, material_id, lock="update")
+        # A stale edit dialog must not undo a move made in another tab.
+        if (body.pop("expected_folder_id", current["folder_id"]) != current["folder_id"]
+                or body.pop("expected_subject_id", current["subject_id"]) != current["subject_id"]):
+            raise error(409, "location_changed", "Материал уже перемещён. Откройте его заново.")
         if not body:
             return card(current)
         updated = current | body
@@ -504,11 +510,16 @@ def search_workspace(
         return {"items": [], "folders": []}
     scope = workspace.get("folder_ids")
     # Folder matches use current metadata rather than waiting on reindexing.
-    # A standalone work identifier uses the same work-number parser as proposals,
-    # so ЛР4, ЛР40 and ПР4 do not become equivalent substring matches.
+    # Match the work type and number independently of the remaining title words.
+    import re
+
     from .organization import NUMBERED, normalize, numbered
 
-    work_key = numbered(query) if NUMBERED.fullmatch(normalize(query)) else {}
+    def qualifiers(value: str) -> set[str]:
+        remainder = NUMBERED.sub(" ", normalize(value))
+        return set(re.findall(r"\w+", remainder.casefold().replace("ё", "е")))
+
+    work_keys = numbered(query).keys()
     search_error = None
     try:
         matches = find_matches(state, workspace_id, query, folder_ids=scope)
@@ -529,10 +540,19 @@ def search_workspace(
             GROUP BY f.id, s.id ORDER BY (lower(f.name COLLATE pg_c_utf8) = lower(%s COLLATE pg_c_utf8)) DESC,
                                        lower(f.name COLLATE pg_c_utf8), f.id
             """,
-            (workspace_id, scope, scope, bool(work_key), query, query),
+            (workspace_id, scope, scope, bool(work_keys), query, query),
         ).fetchall()
-        if work_key:
-            folders = [f for f in folders if numbered(f["name"]).keys() == work_key.keys()]
+        excluded_folders = []
+        if work_keys:
+            query_words = qualifiers(query)
+            ranked_folders = []
+            for folder in folders:
+                folder_keys = numbered(folder["name"]).keys()
+                if folder_keys and work_keys.isdisjoint(folder_keys):
+                    excluded_folders.append(folder["id"])
+                if folder_keys == work_keys and query_words <= qualifiers(folder["name"]):
+                    ranked_folders.append(folder)
+            folders = ranked_folders
         folders = folders[:30]
         if search_error and not folders:
             raise search_error
@@ -544,10 +564,11 @@ def search_workspace(
               ON s.workspace_id = m.workspace_id AND s.id = m.subject_id
             LEFT JOIN folders f ON f.workspace_id = m.workspace_id AND f.id = m.folder_id
             WHERE m.workspace_id = %s AND (%s::uuid[] IS NULL OR m.folder_id = ANY(%s))
+              AND (m.folder_id IS NULL OR NOT (m.folder_id = ANY(%s::uuid[])))
               AND (m.id = ANY(%s::uuid[]) OR m.folder_id = ANY(%s::uuid[]))
             ORDER BY (m.id = ANY(%s::uuid[])) DESC, m.created_at DESC, m.id LIMIT 60
             """,
-            (workspace_id, scope, scope, [m.material_id for m in matches],
+            (workspace_id, scope, scope, excluded_folders, [m.material_id for m in matches],
              [f["id"] for f in folders], [m.material_id for m in matches]),
         ).fetchall()
     materials = {row["id"]: row for row in rows}
@@ -596,7 +617,8 @@ def find_duplicate(conn, workspace_id: UUID, source: dict):
     ).fetchone()
 
 
-def import_folder_target(conn, workspace_id: UUID, subject_id: UUID, source_folder: dict):
+def import_folder_target(conn, workspace_id: UUID, subject_id: UUID, source_folder: dict,
+                         shared_folder_ids: set[UUID]):
     from .folders import insert_folder
 
     existing = conn.execute(
@@ -607,7 +629,40 @@ def import_folder_target(conn, workspace_id: UUID, subject_id: UUID, source_fold
         """,
         (workspace_id, subject_id, source_folder["name"]),
     ).fetchone()
-    return (existing or insert_folder(conn, workspace_id, subject_id, source_folder["name"]))["id"]
+    if not existing:
+        return insert_folder(conn, workspace_id, subject_id, source_folder["name"])["id"]
+    if existing["id"] not in shared_folder_ids:
+        return existing["id"]
+
+    # A name match must not publish the import to an existing folder link.
+    # Reuse an alternative only for this source and only while unshared.
+    alternative = conn.execute(
+        """
+        SELECT id FROM folders
+        WHERE workspace_id = %s AND subject_id = %s AND import_source_folder_id = %s
+          AND NOT (id = ANY(%s::uuid[]))
+        ORDER BY id LIMIT 1
+        """,
+        (workspace_id, subject_id, source_folder["id"], list(shared_folder_ids)),
+    ).fetchone()
+    if alternative:
+        return alternative["id"]
+
+    number = 1
+    while True:
+        suffix = " (копия)" if number == 1 else f" (копия {number})"
+        name = source_folder["name"][:200 - len(suffix)].rstrip() + suffix
+        created = conn.execute(
+            """
+            INSERT INTO folders (id, workspace_id, subject_id, name, import_source_folder_id)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT DO NOTHING RETURNING id
+            """,
+            (uuid4(), workspace_id, subject_id, name, source_folder["id"]),
+        ).fetchone()
+        if created:
+            return created["id"]
+        number += 1
 
 
 @router.post("/imports")
@@ -641,6 +696,15 @@ def import_materials(
             and body.scope_folder_id != body.source_folder_id
         ):
             raise not_found()
+        # Link creation/revocation holds FOR NO KEY UPDATE on this same row.
+        # Keep the destination's folder visibility stable until the copies commit.
+        users.execute("SELECT id FROM workspaces WHERE id = %s FOR SHARE", (workspace_id,))
+        shared_folder_ids = {
+            row["folder_id"] for row in users.execute(
+                "SELECT folder_id FROM share_links WHERE workspace_id = %s "
+                "AND folder_id IS NOT NULL AND revoked_at IS NULL", (workspace_id,)
+            )
+        }
         # The grant lock orders revocation with the commit of independent copies.
         granted = shared_workspace(
             users, request, body.source_workspace_id, lock=True,
@@ -712,7 +776,9 @@ def import_materials(
                         subject_id=source["subject_id"],
                     )
                     # Create only after the duplicate check, inside the copy transaction.
-                    target_folder = import_folder_target(docs, workspace_id, subject_id, source_folder)
+                    target_folder = import_folder_target(
+                        docs, workspace_id, subject_id, source_folder, shared_folder_ids
+                    )
 
                 tag_id = None
                 if source["tag_id"] is not None:

@@ -96,6 +96,12 @@ type Dialog =
   | 'proposals'
   | null
 type Props = { user: Account | null; id: string; scope?: string; login: (u: Account) => void }
+type Selection = CopyItem & { origin?: Pick<Material, 'subject_id' | 'folder_id'> }
+
+function sameLocation(a: Pick<Material, 'subject_id' | 'folder_id'>, b: Material) {
+  return a.subject_id === b.subject_id && (a.folder_id ?? null) === (b.folder_id ?? null)
+}
+
 type Data = {
   info: Workspace
   subjects: Named[]
@@ -156,7 +162,7 @@ export function Library({ user, id, scope, login }: Props) {
     folders?: FolderHit[]
     error?: string
   }>()
-  const [selected, select] = useState<CopyItem[]>([])
+  const [selected, select] = useState<Selection[]>([])
   const [batch, setBatch] = useState<CopyItem[]>([])
   const [batchFolder, setBatchFolder] = useState<string>()
   const [results, setResults] = useState<ImportResult[]>()
@@ -212,13 +218,24 @@ export function Library({ user, id, scope, login }: Props) {
       client.folders(signal),
     ])
       .then(([info, subjects, tags, materials, folders]) => {
-        if (!signal.aborted) setData({ info, subjects, tags, materials, folders })
+        if (signal.aborted) return
+        setData({ info, subjects, tags, materials, folders })
+        // A refresh may also pick up moves or deletions from another tab.
+        if (info.can_edit && !scope && !info.folder_id) {
+          const rows = new Map(materials.map((m) => [m.id, m]))
+          select((previous) =>
+            previous.filter(({ id, origin }) => {
+              const row = rows.get(id)
+              return row && origin && sameLocation(origin, row)
+            }),
+          )
+        }
       })
       .catch((e) => {
         if (!signal.aborted) fail(e)
       })
     return () => controller.abort()
-  }, [client, revision, user])
+  }, [client, revision, user, scope])
   useEffect(() => {
     if (!data) return
     const timer = setTimeout(
@@ -368,7 +385,14 @@ export function Library({ user, id, scope, login }: Props) {
     } else if (selected.length >= 100) notify('За раз можно переместить до 100 материалов.')
     else if (selected.length && byId.get(selected[0].id)?.subject_id !== row.subject_id)
       notify('Для переноса выберите материалы из одного предмета.')
-    else select([...selected, { id: item.id, title: item.title }])
+    else {
+      const origin = { subject_id: row.subject_id, folder_id: row.folder_id }
+      select([...selected, { id: item.id, title: item.title, origin }])
+    }
+  }
+  function unselect(ids: string[]) {
+    const changed = new Set(ids)
+    select((previous) => previous.filter((item) => !changed.has(item.id)))
   }
   function chosenRows(copies: CopyItem[]) {
     return copies.flatMap((c) => {
@@ -426,7 +450,10 @@ export function Library({ user, id, scope, login }: Props) {
         : previous,
     )
     if (action.action !== 'snooze') setLatest(undefined)
-    if (action.action === 'accept') notify('Материалы перемещены')
+    if (action.action === 'accept') {
+      unselect(action.material_ids ?? proposals.find((p) => p.id === proposalId)?.material_ids ?? [])
+      notify('Материалы перемещены')
+    }
     refresh()
   }
   function toggle(item: Entry) {
@@ -1193,6 +1220,7 @@ export function Library({ user, id, scope, login }: Props) {
               close={close}
               done={(item) => {
                 if (dialog === 'edit') {
+                  if (editing && !sameLocation(editing, item)) unselect([item.id])
                   setData(
                     (d) =>
                       d && {
@@ -1227,6 +1255,7 @@ export function Library({ user, id, scope, login }: Props) {
                   onClick={() =>
                     void run(async () => {
                       await client.remove(current.id)
+                      unselect([current.id])
                       close()
                       refresh()
                       notify('Материал удалён')

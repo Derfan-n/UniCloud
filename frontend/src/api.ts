@@ -41,7 +41,10 @@ export type Material = {
 }
 export type MaterialChanges = Partial<
   Pick<Material, 'title' | 'author' | 'subject_id' | 'tag_id' | 'folder_id'>
->
+> & {
+  expected_folder_id?: string | null
+  expected_subject_id?: string
+}
 export type Hit = Pick<Material, 'title' | 'file_type' | 'open_url'> & {
   material_id: string
   subject: string
