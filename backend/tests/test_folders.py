@@ -196,3 +196,31 @@ def test_folder_upgrade_preserves_old_untagged_and_tagged_materials(database_url
                 assert owner.get(base + "/folders").json() == []
         finally:
             db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(identifier))
+
+
+def test_other_workspace_folders_cannot_be_renamed_deleted_or_used_for_placement(scenario):
+    owner, friend = scenario.owner, scenario.browser()
+    _, mine = register(owner)
+    _, theirs = register(friend)
+    own_subject = subject(owner, mine)
+    their_subject = subject(friend, theirs)
+    protected = folder(friend, theirs, their_subject, "Личные")
+    material = create(owner, mine, own_subject, note="Мой текст")
+    url = f"{mine}/folders/{protected['id']}"
+    assert owner.patch(url, json={"name":"Другое имя"}).status_code == 404
+    assert owner.delete(url).status_code == 404
+    assert owner.patch(material["open_url"], json={"folder_id":protected["id"]}).status_code == 404
+    assert owner.get(material["open_url"]).json()["folder_id"] is None
+    assert friend.get(theirs + "/folders").json() == [protected]
+
+
+def test_batch_new_folder_collision_keeps_every_material_and_the_existing_folder(scenario):
+    owner = scenario.owner
+    _, base = register(owner)
+    sid = subject(owner, base)
+    existing = folder(owner, base, sid, "ЛР4")
+    a = create(owner, base, sid, note="Первый материал")
+    b = create(owner, base, sid, note="Второй материал")
+    assert move(owner, base, sid, [a["id"], b["id"]], name="лр4").status_code == 409
+    assert owner.get(base + "/folders").json() == [existing]
+    assert all(owner.get(item["open_url"]).json()["folder_id"] is None for item in (a,b))
