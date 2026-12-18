@@ -1,20 +1,10 @@
 import { useRef, useState, type FormEvent } from 'react'
-import {
-  Check,
-  Copy,
-  Eye,
-  EyeOff,
-  FileUp,
-  Link2,
-  Link2Off,
-  Plus,
-  Text,
-  UploadCloud,
-} from 'lucide-react'
+import { Check, Copy, Eye, EyeOff, FileUp, Link2, Link2Off, Plus, Text, UploadCloud } from 'lucide-react'
 import {
   api,
   type Account,
   type Client,
+  type Folder,
   type ImportResult,
   type Material,
   type MaterialChanges,
@@ -39,9 +29,7 @@ export function Auth({ done, close, saving }: AuthProps) {
   }
   const form = (
     <form onSubmit={submit}>
-      {saving && (
-        <p>Ваш выбор сохранится в личной базе сразу после входа или регистрации.</p>
-      )}
+      {saving && <p>Ваш выбор сохранится в личной базе сразу после входа или регистрации.</p>}
       <label>
         Электронная почта
         <input
@@ -159,14 +147,21 @@ export function NameForm({
   )
 }
 
-function SubjectField({ subjects, initial }: { subjects: Named[]; initial?: string }) {
-  const [id, setId] = useState(initial || (subjects.length === 1 ? subjects[0].id : ''))
+function SubjectField({
+  subjects,
+  id,
+  change,
+}: {
+  subjects: Named[]
+  id: string
+  change: (id: string) => void
+}) {
   return (
     <>
       {subjects.length > 0 && (
         <label>
           Предмет
-          <select required name="subject_id" value={id} onChange={(e) => setId(e.target.value)}>
+          <select required name="subject_id" value={id} onChange={(e) => change(e.target.value)}>
             <option disabled value="">
               Выберите предмет
             </option>
@@ -218,6 +213,9 @@ export function MaterialForm({
   initialTag,
   onTag,
   initial,
+  initialFolder,
+  folders,
+  onFolder,
   done,
   close,
   onSubject,
@@ -229,6 +227,9 @@ export function MaterialForm({
   initialTag: string
   onTag: (tag: Named) => void
   initial: string
+  initialFolder?: string
+  folders: Folder[]
+  onFolder: (folder: Folder) => void
   done: (item: Material) => void
   onSubject: (s: Named) => void
 } & Dismiss) {
@@ -240,7 +241,15 @@ export function MaterialForm({
   const { busy, error, run, setError } = useTask()
   const resolve = useSubject(client, onSubject)
   const [choices] = useState(subjects)
-  const [tagId, setTagId] = useState(material ? material.tag_id ?? '' : initialTag)
+  const [subjectChoice, setSubjectChoice] = useState(
+    material?.subject_id || initial || (subjects.length === 1 ? subjects[0].id : ''),
+  )
+  const [folderChoice, setFolderChoice] = useState(
+    material ? (material.folder_id ?? '') : (initialFolder ?? ''),
+  )
+  const [newFolder, setNewFolder] = useState('')
+  const createdFolders = useRef(new Map<string, string>())
+  const [tagId, setTagId] = useState(material ? (material.tag_id ?? '') : initialTag)
   const [newTag, setNewTag] = useState('')
   function attach(f?: File) {
     if (!f) return
@@ -261,6 +270,19 @@ export function MaterialForm({
     const author = String(data.get('author') ?? '').trim()
     void run(async () => {
       const subject = await resolve(data)
+      let folder = folderChoice === 'unfiled' ? null : folderChoice || null
+      if (folderChoice === 'new') {
+        const name = newFolder.trim()
+        if (!name) return setError('Укажите название папки.')
+        const key = JSON.stringify([subject, name])
+        folder = createdFolders.current.get(key) ?? null
+        if (!folder) {
+          const created = await client.createFolder(subject, name)
+          createdFolders.current.set(key, created.id)
+          onFolder(created)
+          folder = created.id
+        }
+      }
       let tag = tagId || null
       if (tagId === 'new') {
         const created = await client.createTag(newTag.trim())
@@ -272,6 +294,12 @@ export function MaterialForm({
         const changes: MaterialChanges = {}
         if (title.trim() !== material.title) changes.title = title.trim()
         if (subject !== material.subject_id) changes.subject_id = subject
+        if (
+          folderChoice === 'unfiled' ||
+          (folder && folder !== material.folder_id) ||
+          (!folder && material.folder_id && subject === material.subject_id)
+        )
+          changes.folder_id = folder
         if (tag !== material.tag_id) changes.tag_id = tag
         if ((author || null) !== material.author) changes.author = author || null
         if (!Object.keys(changes).length) return close()
@@ -281,6 +309,8 @@ export function MaterialForm({
       const payload = new FormData()
       payload.set('title', title.trim())
       payload.set('subject_id', subject)
+      if (folder) payload.set('folder_id', folder)
+      else if (folderChoice === 'unfiled') payload.set('keep_unfiled', 'true')
       if (tag) payload.set('tag_id', tag)
       if (author) payload.set('author', author)
       if (note) payload.set('note_text', content)
@@ -341,7 +371,9 @@ export function MaterialForm({
                 <small>
                   {file
                     ? 'Заменить файл'
-                    : 'PDF, JPG, PNG, DOCX · до ' + (limit / 1048576).toFixed(1).replace('.0', '') + ' МБ'}
+                    : 'PDF, JPG, PNG, DOCX · до ' +
+                      (limit / 1048576).toFixed(1).replace('.0', '') +
+                      ' МБ'}
                 </small>
                 <input
                   aria-label="Выберите файл"
@@ -367,7 +399,45 @@ export function MaterialForm({
             onChange={(e) => setTitle(e.target.value)}
           />
         </label>
-        <SubjectField subjects={choices} initial={material?.subject_id ?? initial} />
+        <SubjectField
+          subjects={choices}
+          id={subjectChoice}
+          change={(id) => {
+            setSubjectChoice(id)
+            setFolderChoice('')
+            setNewFolder('')
+          }}
+        />
+        <label>
+          Папка <span>· необязательно</span>
+          <select
+            name="folder_id"
+            value={folderChoice}
+            onChange={(e) => setFolderChoice(e.target.value)}
+          >
+            <option value="">Без папки</option>
+            <option value="unfiled">Оставить в предмете без подсказок</option>
+            {folders
+              .filter((f) => f.subject_id === subjectChoice)
+              .map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.name}
+                </option>
+              ))}
+            <option value="new">＋ Новая папка</option>
+          </select>
+        </label>
+        {folderChoice === 'new' && (
+          <label>
+            Название папки
+            <input
+              required
+              maxLength={200}
+              value={newFolder}
+              onChange={(e) => setNewFolder(e.target.value)}
+            />
+          </label>
+        )}
         <label>
           Тег
           <select value={tagId} onChange={(e) => setTagId(e.target.value)} name="tag_id">
@@ -413,26 +483,37 @@ export function MaterialForm({
   )
 }
 
-export function Share({ client, close }: { client: Client } & Dismiss) {
+export function Share({ client, close, folder }: { client: Client; folder?: Folder } & Dismiss) {
   const [url, setUrl] = useState('')
   const [copied, setCopied] = useState(false)
   const [revoked, setRevoked] = useState(false)
   const input = useRef<HTMLInputElement>(null)
   const { busy, run, error, setError } = useTask()
   return (
-    <Modal title="Поделиться базой" close={close} busy={busy}>
+    <Modal
+      title={folder ? 'Поделиться папкой «' + folder.name + '»' : 'Поделиться базой'}
+      close={close}
+      busy={busy}
+    >
       <div className="stack">
-        <p>
-          По ссылке можно читать, искать и сохранять к себе все материалы, включая те, что вы добавите
-          позже.
-        </p>
+        {folder ? (
+          <p>
+            Ссылка открывает только текущее содержимое этой папки: новые материалы появятся, а вынесенные
+            из папки станут недоступны.
+          </p>
+        ) : (
+          <p>
+            По ссылке можно читать, искать и сохранять к себе все материалы, включая те, что вы добавите
+            позже.
+          </p>
+        )}
         {url ? (
           <>
             <input
               ref={input}
               value={url}
               readOnly
-              aria-label="Ссылка на базу"
+              aria-label={folder ? 'Ссылка на папку' : 'Ссылка на базу'}
               onFocus={(e) => e.target.select()}
             />
             <button
@@ -457,7 +538,7 @@ export function Share({ client, close }: { client: Client } & Dismiss) {
             disabled={busy}
             onClick={() =>
               run(async () => {
-                setUrl((await client.share()).url)
+                setUrl((await client.share(folder?.id)).url)
                 setRevoked(false)
                 setCopied(false)
               })
@@ -475,7 +556,7 @@ export function Share({ client, close }: { client: Client } & Dismiss) {
             disabled={busy}
             onClick={() =>
               run(async () => {
-                await client.revoke()
+                await client.revoke(folder?.id)
                 setUrl('')
                 setRevoked(true)
               })
@@ -520,7 +601,9 @@ export function ImportStatus({
           <div className="copyResults">
             {results.map((r) => (
               <div className="result" key={r.source_material_id}>
-                <strong>{items.find((c) => c.id === r.source_material_id)?.title}</strong>
+                <strong>
+                  {items.find((c) => c.id === r.source_material_id)?.title || 'Материал из папки'}
+                </strong>
                 <span>
                   <Check />
                   {r.status === 'imported' ? 'Сохранено' : 'Уже в вашей базе'}
