@@ -28,6 +28,7 @@ function make(
     title,
     subject_id: 's' + (i % 6),
     tag_id: 't' + tag,
+    is_imported: false,
     file_type,
     author,
     status: 'ready',
@@ -168,4 +169,13 @@ test('Узкий экран владельца, фильтры, длинные �
   await page.keyboard.press('Escape')
   await page.keyboard.press('/')
   await expect(page.getByLabel('Поиск по базе')).toBeFocused()
+})
+
+test('Если предпросмотр Word недоступен, можно скачать оригинал вручную', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 })
+  await mock(page, false, [materials[2]])
+  await page.route('**/materials/m44/file', (route) => route.fulfill({ body: 'invalid' }))
+  await page.getByRole('button', { name: 'Открыть Строение атома и квантовые числа' }).click()
+  await expect(page.getByRole('alert')).toContainText('Скачайте оригинал')
+  await expect(page.getByRole('link', { name: 'Скачать DOCX' })).toBeVisible()
 })

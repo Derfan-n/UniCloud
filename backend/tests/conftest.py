@@ -88,8 +88,8 @@ def legacy_scenario(database_urls, tmp_path, monkeypatch):
     legacy_documents = make_conninfo(documents, options=f"-csearch_path={schema}")
     legacy_migrations = tmp_path / "migrations"
     (legacy_migrations / "documents").mkdir(parents=True)
-    baseline = "documents/001_initial.sql"
-    copyfile(migrations.MIGRATIONS / baseline, legacy_migrations / baseline)
+    for path in (migrations.MIGRATIONS / "documents").glob("00[1-3]_*.sql"):
+        copyfile(path, legacy_migrations / "documents" / path.name)
 
     identifier = sql.Identifier(schema)
     with psycopg.connect(documents, autocommit=True) as conn:

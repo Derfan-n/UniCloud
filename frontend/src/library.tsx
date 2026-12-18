@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   Clock3,
+  Copy,
   Download,
   Eye,
   Files,
@@ -33,28 +34,31 @@ import {
   workspace,
   type Account,
   type Hit,
+  type ImportResult,
   type Material,
   type Named,
   type Workspace,
 } from './api'
 import { Alert, Brand, cap, Empty, Loading, Modal, nameOf, Picker, useTask } from './common'
-import { Auth, Add, Import, NameForm, Share } from './forms'
+import { Auth, MaterialForm, ImportStatus, NameForm, Share, type CopyItem } from './forms'
 import { Card, type Entry, Status } from './cards'
 import { Cat, color, Cover } from './art'
 import { Viewer } from './viewer'
 
 const pages = [
   ['all', 'Все материалы', LibraryBig],
+  ['imported', 'Недавно скопированные', Copy],
   ['stars', 'Избранное', Star],
   ['recent', 'Недавние', Clock3],
 ] as const
-const deepLink = new URLSearchParams(location.search).get('material')
+const params = new URLSearchParams(location.search)
+const deepLink = params.get('material')
 type Dialog =
   | 'auth'
   | 'saveAuth'
   | 'import'
   | 'add'
-  | 'rename'
+  | 'edit'
   | 'delete'
   | 'subject'
   | 'tag'
@@ -96,7 +100,10 @@ export function Library({ user, id, login }: Props) {
   const [fatal, setFatal] = useState('')
   const [dialog, show] = useState<Dialog>(deepLink ? 'view' : null)
   const [current, focus] = useState<Entry>()
-  const [tab, setTab] = useState('all')
+  const [editing, setEditing] = useState<Material>()
+  const [tab, setTab] = useState<string>(
+    user?.workspace_id === id && params.get('view') === 'imported' ? 'imported' : 'all',
+  )
   const [tag, setTag] = useState('')
   const [format, setFormat] = useState('')
   const [sort, setSort] = useState('')
@@ -105,7 +112,9 @@ export function Library({ user, id, login }: Props) {
   const q = input.trim()
   const search = useRef<HTMLInputElement>(null)
   const [found, setFound] = useState<{ query: string; items: Hit[]; error?: string }>()
-  const [selected, select] = useState<{ id: string; title: string }[]>([])
+  const [selected, select] = useState<CopyItem[]>([])
+  const [batch, setBatch] = useState<CopyItem[]>([])
+  const [results, setResults] = useState<ImportResult[]>()
   const [stars, setStars] = useIds('polka/stars/' + id)
   const [recent, setRecent] = useIds('polka/recent/' + id)
   const [notice, notify] = useState('')
@@ -116,10 +125,14 @@ export function Library({ user, id, login }: Props) {
   const pending = materials.some((m) => m.status === 'pending')
   function close() {
     if (dialog === 'view' && deepLink) history.replaceState(null, '', location.pathname)
+    if (dialog === 'edit') setEditing(undefined)
     show(null)
     setError('')
   }
   function reset(next = 'all') {
+    if (!guest && (next === 'imported' || tab === 'imported')) {
+      history.replaceState(null, '', next === 'imported' ? '/?view=imported' : location.pathname)
+    }
     setTab(next)
     type('')
     setTag('')
@@ -233,21 +246,21 @@ export function Library({ user, id, login }: Props) {
   const all = materials.map((m) => ({
     ...m,
     subject: nameOf(subjects, m.subject_id),
-    tag: nameOf(tags, m.tag_id),
+    tag: m.tag_id ? nameOf(tags, m.tag_id) : '',
   }))
   const byId = new Map(all.map((m) => [m.id, m]))
   const matches: Entry[] = q
     ? (found?.items || []).map((h) => ({ tag: '', ...byId.get(h.material_id), ...h, id: h.material_id }))
-    : all.filter((m) =>
-        tab === 'stars'
-          ? stars.includes(m.id)
-          : tab === 'recent'
-            ? recent.includes(m.id)
-            : !subject || m.subject_id === tab,
-      )
-  const items = matches.filter(
-    (m) => (!format || format === m.file_type) && (!tag || byId.get(m.id)?.tag_id === tag),
-  )
+    : all.filter((m) => {
+        if (tab === 'imported') return m.is_imported
+        if (tab === 'stars') return stars.includes(m.id)
+        if (tab === 'recent') return recent.includes(m.id)
+        return !subject || m.subject_id === tab
+      })
+  const items = matches.filter((m) => {
+    const tagId = byId.get(m.id)?.tag_id
+    return (!format || format === m.file_type) && (!tag || (tag === 'untagged' ? !tagId : tagId === tag))
+  })
   if (sort === 'title') items.sort((a, b) => a.title.localeCompare(b.title, 'ru', { numeric: true }))
   else if (!q && tab === 'recent') items.sort((a, b) => recent.indexOf(a.id) - recent.indexOf(b.id))
   const waiting = q && found?.query !== q
@@ -260,27 +273,63 @@ export function Library({ user, id, login }: Props) {
   }
   function open(item: Entry) {
     if (!guest) setRecent([item.id, ...recent.filter((id) => id !== item.id)].slice(0, 50))
-    if (item.file_type !== 'docx') {
-      focus(item)
-      show('view')
-    }
+    focus(item)
+    show('view')
   }
-  function save() {
-    show(user ? 'import' : 'saveAuth')
+
+  // Start the POST from the user's action (or the login callback), never from a render effect.
+  function save(copies: CopyItem[], account = user) {
+    if (!copies.length || busy) return
+    setBatch(copies)
+    setResults(undefined)
+    if (!account) {
+      show('saveAuth')
+      return
+    }
+    show('import')
+    void run(async () => {
+      try {
+        const ids = copies.map((item) => item.id)
+        const response = await workspace(account.workspace_id).save(id, ids)
+        setResults(response.items)
+        const saved = new Set(response.items.map((row) => row.source_material_id))
+        select((previous) => previous.filter((item) => !saved.has(item.id)))
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 401) show('saveAuth')
+        else if (e instanceof ApiError && e.status === 404)
+          setError('Материал недоступен. Возможно, владелец отозвал ссылку.')
+        else throw e
+      }
+    })
   }
   function authenticated(account: Account) {
     login(account)
     if (account.workspace_id === id) {
       select([])
       close()
-    } else show(dialog === 'saveAuth' ? 'import' : null)
+    } else if (dialog === 'saveAuth') save(batch, account)
+    else close()
+  }
+  function edit(item: Entry) {
+    void run(async () => {
+      const material = byId.get(item.id) ?? (await client.material(item.id))
+      setEditing(material)
+      show('edit')
+    })
   }
   function addTag(item: Named) {
     setData((d) => (d && !d.tags.some((t) => t.id === item.id) ? { ...d, tags: [...d.tags, item] } : d))
   }
   function addSubject(s: Named) {
-    setData((d) => d && { ...d, subjects: [...d.subjects, s] })
+    setData((d) =>
+      d && !d.subjects.some((old) => old.id === s.id) ? { ...d, subjects: [...d.subjects, s] } : d,
+    )
   }
+  // Saving an unselected card leaves the other checkmarks intact.
+  const menuBatch =
+    current && !selected.some((c) => c.id === current.id)
+      ? [{ id: current.id, title: current.title }]
+      : selected
   const sidebar = (
     <>
       <nav aria-label="Библиотека">
@@ -289,6 +338,7 @@ export function Library({ user, id, login }: Props) {
           .map(([key, label, Icon]) => (
             <button
               key={key}
+              className={key === 'imported' ? 'copiesNav' : undefined}
               aria-current={tab === key && !q ? 'page' : undefined}
               onClick={() => reset(key)}
             >
@@ -341,7 +391,7 @@ export function Library({ user, id, login }: Props) {
     </button>
   )
   const saveBtn = (
-    <button className="primary" disabled={!selected.length} onClick={save}>
+    <button className="primary" disabled={!selected.length || busy} onClick={() => save(selected)}>
       <BookmarkPlus />
       Сохранить к себе{selected.length ? ' (' + selected.length + ')' : ''}
     </button>
@@ -467,6 +517,7 @@ export function Library({ user, id, login }: Props) {
               value={tag}
               options={{
                 '': 'Все теги',
+                untagged: 'Без тега',
                 ...Object.fromEntries(tags.map((t) => [t.id, cap(t.name)])),
                 ...(!guest ? { new: '＋ Новый тег' } : {}),
               }}
@@ -528,6 +579,10 @@ export function Library({ user, id, login }: Props) {
               <button className="outline" onClick={() => reset(tab)}>
                 Сбросить поиск и фильтры
               </button>
+            </Empty>
+          ) : tab === 'imported' ? (
+            <Empty title="Здесь пока нет копий">
+              <p>Откройте ссылку на чужую базу, выберите материалы и нажмите «Сохранить к себе».</p>
             </Empty>
           ) : tab === 'stars' ? (
             <Empty title="В избранном пока пусто">
@@ -628,16 +683,15 @@ export function Library({ user, id, login }: Props) {
         />
       )}
       {dialog === 'actions' && current && (
-        <Modal title={current.title} close={close}>
+        <Modal title={current.title} close={close} busy={busy}>
           <div className="actions">
             <p>{[current.subject, cap(current.tag), current.author].filter(Boolean).join(' · ')}</p>
             <Status item={current} />
-            {current.file_type !== 'docx' && (
-              <button onClick={() => open(current)}>
-                <Eye />
-                Открыть
-              </button>
-            )}
+            <Alert>{error}</Alert>
+            <button disabled={busy} onClick={() => open(current)}>
+              <Eye />
+              Открыть
+            </button>
             {current.file_type !== 'note' && (
               <a href={current.open_url} download>
                 <Download />
@@ -645,22 +699,17 @@ export function Library({ user, id, login }: Props) {
               </a>
             )}
             {guest ? (
-              <button
-                onClick={() => {
-                  select([{ id: current.id, title: current.title }])
-                  save()
-                }}
-              >
+              <button onClick={() => save(menuBatch)}>
                 <BookmarkPlus />
-                Сохранить к себе
+                Сохранить к себе{menuBatch.length > 1 ? ' (' + menuBatch.length + ')' : ''}
               </button>
             ) : (
               <>
-                <button onClick={() => show('rename')}>
+                <button disabled={busy} onClick={() => edit(current)}>
                   <Pencil />
-                  Переименовать
+                  Изменить
                 </button>
-                <button onClick={() => show('delete')}>
+                <button disabled={busy} onClick={() => show('delete')}>
                   <Trash2 />
                   Удалить материал
                 </button>
@@ -669,13 +718,14 @@ export function Library({ user, id, login }: Props) {
           </div>
         </Modal>
       )}
-      {guest && dialog === 'import' && user && (
-        <Import
-          own={user.workspace_id}
-          source={id}
-          items={selected}
+      {guest && dialog === 'import' && (
+        <ImportStatus
+          items={batch}
+          results={results}
+          busy={busy}
+          error={error}
+          retry={() => save(batch)}
           close={close}
-          finished={() => select([])}
         />
       )}
       {!guest && (
@@ -709,20 +759,32 @@ export function Library({ user, id, login }: Props) {
             />
           )}
           {dialog === 'share' && <Share client={client} close={close} />}
-          {dialog === 'add' && (
-            <Add
+          {(dialog === 'add' || (dialog === 'edit' && editing)) && (
+            <MaterialForm
+              material={dialog === 'edit' ? editing : undefined}
               client={client}
               subjects={subjects}
               tags={tags}
-              initialTag={tag}
+              initialTag={tag === 'untagged' ? '' : tag}
               onTag={addTag}
               initial={subject ? tab : ''}
               onSubject={addSubject}
               close={close}
               done={(item) => {
-                reset(subject ? item.subject_id : 'all')
+                if (dialog === 'edit') {
+                  setData((d) =>
+                    d && {
+                      ...d,
+                      materials: d.materials.map((m) => (m.id === item.id ? item : m)),
+                    },
+                  )
+                  close()
+                  notify('Изменения сохранены')
+                } else {
+                  reset(subject ? item.subject_id : 'all')
+                  notify('Материал добавлен')
+                }
                 refresh()
-                notify('Материал добавлен')
               }}
             />
           )}
@@ -750,18 +812,6 @@ export function Library({ user, id, login }: Props) {
                 </button>
               </div>
             </Modal>
-          )}
-          {dialog === 'rename' && current && (
-            <NameForm
-              title="Переименовать"
-              value={current.title}
-              close={close}
-              save={async (name) => {
-                await client.rename(current.id, name)
-                refresh()
-                notify('Название изменено')
-              }}
-            />
           )}
         </>
       )}

@@ -1,0 +1,50 @@
+.viewer .docxPane {
+  margin-top: 12px;
+  padding: clamp(8px, 2vw, 22px);
+}
+.viewer .docxPage {
+  margin: 0 auto;
+  width: min(100%, 725px);
+  min-height: 100%;
+  border-radius: 3px;
+  padding: clamp(18px, 5vw, 60px);
+  background: white;
+  box-shadow: 0 2px 6px #302c2314;
+  color: #242323;
+  font:
+    17px/1.6 Georgia,
+    'Times New Roman',
+    serif;
+  font-synthesis: weight style;
+  tab-size: 4;
+}
+.docxPage p {
+  color: inherit;
+  min-height: 1em;
+}
+.docxPage h2,
+.docxPage h3 {
+  letter-spacing: normal;
+  line-height: 1.3;
+}
+.docxPage > * + * {
+  margin-top: 0.75em;
+}
+.docxPage img {
+  display: block;
+  max-width: 100%;
+  margin: 0 auto;
+}
+.docxTable {
+  overflow: auto;
+}
+.docxPage table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.docxPage td {
+  border: 1px solid #cbc9c4;
+  padding: 6px 10px;
+  min-width: 6em;
+  vertical-align: top;
+}

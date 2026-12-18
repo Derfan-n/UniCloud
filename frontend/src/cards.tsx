@@ -2,7 +2,6 @@ import {
   Check,
   CloudAlert,
   Clock3,
-  Download,
   Ellipsis,
   FileText,
   Image,
@@ -79,24 +78,13 @@ export function Card({
             item.tag && <span className="tag">{cap(item.tag)}</span>
           )}
           {item.author && <span className="author">{item.author}</span>}
-          {format === 'docx' && <Download size={15} />}
         </div>
       </div>
-      {format === 'docx' ? (
-        <a
-          className="open"
-          href={item.open_url}
-          onClick={open}
-          download
-          aria-label={'Скачать ' + item.title}
-        />
-      ) : (
-        <button
-          className="open"
-          onClick={open}
-          aria-label={'Открыть ' + item.title + (item.page ? ', стр. ' + item.page : '')}
-        />
-      )}
+      <button
+        className="open"
+        onClick={open}
+        aria-label={'Открыть ' + item.title + (item.page ? ', стр. ' + item.page : '')}
+      />
       <button
         type="button"
         className={'mark ' + (favorite && !guest ? 'starred' : '')}
