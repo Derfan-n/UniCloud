@@ -237,3 +237,55 @@ def test_folder_import_storage_error_rolls_back_first_copy(scenario, monkeypatch
     assert recipient.get(f"{destination}/subjects").json() == []
     assert recipient.get(f"{destination}/materials").json() == []
     assert not list((scenario.settings.storage_root / destination_id).glob("*"))
+
+
+def test_import_avoids_published_destination_and_reuses_private_copy(scenario):
+    owner, recipient, guest = scenario.owner, scenario.browser(), scenario.browser()
+    source, visible, _, shown, _, _, _ = public_fixture(scenario)
+    _, dest = register(recipient)
+    sid = subject(recipient, dest, "ИСИТ")
+    published = folder(recipient, dest, sid, "лр4")
+    folder(recipient, dest, sid, "ЛР4 (копия)")
+    guest.post(share_path(recipient, dest, published["id"])).raise_for_status()
+    recipient.post(share_path(owner, source, visible["id"])).raise_for_status()
+    data = {"source_workspace_id": source.rsplit("/", 1)[-1]}
+    result = recipient.post(dest + "/imports", json=data | {
+        "items": [{"material_id": shown["id"]}]
+    }).raise_for_status().json()
+    copied = result["items"][0]["material_id"]
+    assert item_ids(guest.get(dest + "/materials")) == []
+    assert guest.get(f"{dest}/materials/{copied}/file").status_code == 404
+    new_note = create(owner, source, visible["subject_id"], note="Дополнение")
+    place(owner, source, new_note["id"], visible["id"])
+    payload = data | {"source_folder_id": visible["id"]}
+    for _ in range(2):
+        recipient.post(dest + "/imports", json=payload).raise_for_status()
+    folders = recipient.get(dest + "/folders").raise_for_status().json()
+    assert len(folders) == 3
+    private, = [f for f in folders if f["material_count"]]
+    assert (private["name"], private["material_count"]) == ("ЛР4 (копия 2)", 2)
+    assert item_ids(guest.get(dest + "/materials")) == []
+    guest.post(share_path(recipient, dest, private["id"])).raise_for_status()
+    extra = create(owner, source, visible["subject_id"], note="Ещё один файл")
+    place(owner, source, extra["id"], visible["id"])
+    recipient.post(dest + "/imports", json=payload).raise_for_status()
+    assert len(item_ids(guest.get(dest + "/materials"))) == 2
+    assert len(item_ids(recipient.get(dest + "/materials"))) == 3
+
+
+def test_stale_material_editor_cannot_overwrite_a_move(scenario):
+    owner = scenario.owner
+    _, base = register(owner)
+    sid = subject(owner, base, "ИСИТ")
+    other = subject(owner, base, "Другой предмет")
+    dest = folder(owner, base, sid, "ЛР4")
+    mid = create(owner, base, sid, note="Материал")["id"]
+    url = f"{base}/materials/{mid}"
+    initial = {"expected_folder_id": None, "expected_subject_id": sid}
+    owner.patch(url, json=initial | {"folder_id": dest["id"]}).raise_for_status()
+    assert owner.patch(url, json=initial | {"subject_id": other}).status_code == 409
+    assert owner.get(url).json()["folder_id"] == dest["id"]
+    owner.patch(url, json={"folder_id": None}).raise_for_status()
+    owner.patch(url, json={"subject_id": other}).raise_for_status()
+    assert owner.patch(url, json=initial | {"folder_id": dest["id"]}).status_code == 409
+    assert owner.get(url).json()["subject_id"] == other

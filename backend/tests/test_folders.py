@@ -151,6 +151,32 @@ def test_search_by_folder_live_updates_and_preserves_pdf_page(scenario):
     assert search("Итоговая") == {"items":[], "folders":[]}
 
 
+def test_search_by_work_number_and_folder_title_words(scenario):
+    owner = scenario.owner
+    _, base = register(owner)
+    sid = subject(owner, base)
+    target = folder(owner, base, sid, "ЛР4 — Проектирование")
+    same_work = folder(owner, base, sid, "ЛР4 — Кодирование")
+    lab_40 = folder(owner, base, sid, "ЛР40 — Проектирование")
+    practice_4 = folder(owner, base, sid, "ПР4 — Проектирование")
+    material_ids = {}
+    for destination in (target, same_work, lab_40, practice_4):
+        material = create(owner, base, sid, title="Методичка")
+        move(owner, base, sid, [material["id"]], folder_id=destination["id"]).raise_for_status()
+        material_ids[destination["id"]] = material["id"]
+
+    scenario.search.matches = [
+        {"material_id": material_ids[lab_40["id"]]},
+        {"material_id": material_ids[practice_4["id"]]},
+    ]
+    for query in ("ЛР4 проектирование", "Проектирование ЛР №4"):
+        result = owner.get(base + "/search", params={"q": query}).raise_for_status().json()
+        assert [row["id"] for row in result["folders"]] == [target["id"]]
+        (item,) = result["items"]
+        assert item["material_id"] == material_ids[target["id"]]
+        assert item["folder_name"] == target["name"]
+
+
 def test_folder_upgrade_preserves_old_untagged_and_tagged_materials(database_urls, tmp_path, monkeypatch):
     users, docs = database_urls
     schema = f"folders_prev_{uuid4().hex}"

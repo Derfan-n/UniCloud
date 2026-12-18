@@ -121,11 +121,13 @@ def extract_evidence(row: dict) -> Evidence | None:
     metadata = numbered(title) | numbered(filename)
     if len(metadata) > 1:
         return None
-    if metadata:
-        return Evidence(next(iter(metadata)), "", "В названии совпадают тип и номер работы")
-
     text = "\n".join(filter(None, (row.get("note_text"), row.get("extracted"))))
     mentions = numbered(text[:5000])
+    if metadata:
+        if len(mentions) == 1 and mentions.keys() != metadata.keys():
+            return None
+        return Evidence(next(iter(metadata)), "", "В названии совпадают тип и номер работы")
+
     if len(mentions) > 1:
         return None
     if mentions:
@@ -133,6 +135,12 @@ def extract_evidence(row: dict) -> Evidence | None:
             next(iter(mentions)), "", "В содержимом совпадают тип и номер работы"
         )
     signature = theme(title)
+    # A teacher or tag repeated in the title isn't a separate topic.
+    if signature and any(
+        (other := theme(label)) and signature[0] == other[0]
+        for label in (row.get("author"), row.get("tag_name")) if label
+    ):
+        return None
     if signature:
         key, label = signature
         return Evidence("theme:" + key, label, "В названиях совпадает конкретная тема")
@@ -148,16 +156,19 @@ def folder_evidence(name: str) -> str | None:
     return None
 
 
-def numbered_contents(rows: list[dict]) -> dict[UUID, str]:
+def numbered_contents(rows: list[dict], confirmed: set[tuple[str, str]]) -> dict[UUID, str]:
+    verified = set()
     counts: dict[UUID, Counter[str]] = defaultdict(Counter)
     for row in rows:
         keys = numbered(row["title"]) | numbered(row["original_filename"] or "")
+        if keys and (str(row["folder_id"]), str(row["id"])) in confirmed:
+            verified.add(row["folder_id"])
         for key in keys:
             counts[row["folder_id"]][key] += 1
     return {
         folder_id: next(iter(seen))
         for folder_id, seen in counts.items()
-        if len(seen) == 1 and sum(seen.values()) >= 2
+        if len(seen) == 1 and (folder_id in verified or sum(seen.values()) >= 2)
     }
 
 
@@ -237,13 +248,22 @@ def load_proposals(conn, workspace_id: UUID, subject_id: UUID) -> list[Proposal]
     unnamed = [folder["id"] for folder in folders if not numbered(folder["name"])]
     aliases = {}
     if unnamed:
+        confirmed = {
+            (decision["result"]["folder"]["id"], mid)
+            for decision in conn.execute(
+                """SELECT result FROM folder_proposal_decisions
+                   WHERE workspace_id = %s AND subject_id = %s AND status = 'accepted'""",
+                (workspace_id, subject_id),
+            )
+            for mid in decision["result"]["material_ids"]
+        }
         aliases = numbered_contents(conn.execute(
             """
-            SELECT folder_id, title, original_filename FROM materials
+            SELECT id, folder_id, title, original_filename FROM materials
             WHERE workspace_id = %s AND subject_id = %s AND folder_id = ANY(%s)
             """,
             (workspace_id, subject_id, unnamed),
-        ).fetchall())
+        ).fetchall(), confirmed)
     # Search is optional. Do not fetch through the Search HTTP service, upload data,
     # use a second embedding model, or use stale text from a prior material revision.
     has_text = conn.execute(
@@ -267,9 +287,10 @@ def load_proposals(conn, workspace_id: UUID, subject_id: UUID) -> list[Proposal]
     extracted_text = "extracted.text" if has_text else "NULL::text"
     materials = conn.execute(
         f"""
-        SELECT m.id, m.title, m.original_filename, left(m.note_text, 5000) AS note_text,
+        SELECT m.id, m.title, m.author, t.name AS tag_name, m.original_filename, left(m.note_text, 5000) AS note_text,
                {extracted_text} AS extracted
-          FROM materials m {source}
+          FROM materials m LEFT JOIN tags t ON (t.workspace_id, t.id) = (m.workspace_id, m.tag_id)
+          {source}
          WHERE m.workspace_id = %s AND m.subject_id = %s AND m.folder_id IS NULL
            AND NOT m.folder_choice_explicit
          ORDER BY m.id
