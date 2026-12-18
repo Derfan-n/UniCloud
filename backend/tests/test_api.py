@@ -472,7 +472,9 @@ def test_search_checks_workspace_and_preserves_order(scenario):
         {"material_id": str(uuid4())},
     ]
 
-    assert guest.get(source + "/search", params={"q": "   "}).json() == {"items": []}
+    assert guest.get(source + "/search", params={"q": "   "}).json() == {
+        "items": [], "folders": [],
+    }
     response = guest.get(source + "/search", params={"q": "  Фурье  "})
     assert response.status_code == 200
     assert scenario.search.queries == [
@@ -484,6 +486,9 @@ def test_search_checks_workspace_and_preserves_order(scenario):
                 "material_id": lecture["id"],
                 "title": "Лекция",
                 "subject": "Сигналы и системы",
+                "subject_id": source_subject,
+                "folder_id": None,
+                "folder_name": None,
                 "file_type": "pdf",
                 "page": 12,
                 "snippet": "Преобразование Фурье",
@@ -493,15 +498,19 @@ def test_search_checks_workspace_and_preserves_order(scenario):
                 "material_id": note["id"],
                 "title": "Лекция",
                 "subject": "Сигналы и системы",
+                "subject_id": source_subject,
+                "folder_id": None,
+                "folder_name": None,
                 "file_type": "note",
                 "page": None,
                 "snippet": None,
                 "open_url": note["open_url"],
             },
-        ]
+        ],
+        "folders": [],
     }
     scenario.search.matches = []
-    assert guest.get(source + "/search", params={"q": "нет"}).json() == {"items": []}
+    assert guest.get(source + "/search", params={"q": "нет"}).json() == {"items": [], "folders": []}
     scenario.search.matches = [{"material_id": "invalid"}]
     assert guest.get(source + "/search", params={"q": "fail"}).status_code == 502
     scenario.search.search_status = 500
