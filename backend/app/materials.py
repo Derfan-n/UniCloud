@@ -25,6 +25,7 @@ from .access import (
 )
 from .errors import error, not_found
 from .files import MIME_TYPES, download_name, file_key, file_writes, note_hash
+from .folders import get_folder, serialize_creates
 from .search import find_matches, request_indexing
 
 
@@ -62,6 +63,7 @@ class MaterialPatch(TypedDict, total=False):
     author: Author | None
     subject_id: UUID
     tag_id: TagID | None
+    folder_id: UUID | None
 
 
 class ImportItem(BaseModel):
@@ -86,6 +88,7 @@ class MaterialCard(BaseModel):
     status: Literal["pending", "ready", "failed"]
     open_url: str
     is_imported: bool
+    folder_id: UUID | None = None
 
 
 def open_url(row: dict) -> str:
@@ -157,13 +160,6 @@ def verify_tag(conn, workspace_id: UUID, tag_id: str | None) -> None:
         raise error(422, "invalid_tag", "Выберите тег из списка")
 
 
-def serialize_creates(conn, workspace_id: UUID) -> None:
-    # Imports look for existing materials and subjects before creating either.
-    conn.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (str(workspace_id),)
-    )
-
-
 async def note_field_present(request: Request) -> bool:
     return "note_text" in await request.form()
 
@@ -182,13 +178,17 @@ def insert_material(
     note_text,
     content_hash,
     source_material_id=None,
+    folder_id=None,
+    original_filename=None,
+    folder_choice_explicit=False,
 ):
     return conn.execute(
         """
         INSERT INTO materials (
             id, workspace_id, subject_id, tag_id, title, author, file_type, storage_key,
-            note_text, content_hash, source_material_id
-        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            note_text, content_hash, source_material_id, folder_id, original_filename,
+            folder_choice_explicit
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING *
         """,
         (
@@ -203,6 +203,9 @@ def insert_material(
             note_text,
             content_hash,
             source_material_id,
+            folder_id,
+            original_filename,
+            folder_choice_explicit,
         ),
     ).fetchone()
 
@@ -291,17 +294,22 @@ def create_material(
     author: Annotated[Author | None, Form()] = None,
     file: Annotated[UploadFile | None, File()] = None,
     note_text: Annotated[Note | None, Form()] = None,
+    folder_id: Annotated[UUID | None, Form()] = None,
+    keep_unfiled: Annotated[bool, Form()] = False,
 ) -> MaterialCard:
     if (file is not None) == has_note:
         raise error(422, "material_content_required", "Укажите файл или текст заметки")
     if has_note and (note_text is None or not note_text.strip()):
         raise error(422, "empty_note", "Введите текст заметки")
 
+    if keep_unfiled and folder_id is not None:
+        raise error(422, "folder_choice_conflict", "Укажите только один вариант размещения")
+
     material_id = uuid4()
     with (
+        file_writes(state.settings.storage_root) as writes,
         state.documents.connection() as conn,
         conn.transaction(),
-        file_writes(state.settings.storage_root) as writes,
     ):
         get_subject(conn, workspace_id, subject_id)
         verify_tag(conn, workspace_id, tag_id)
@@ -314,6 +322,12 @@ def create_material(
             file_type, key, digest = "note", None, note_hash(note_text)
 
         serialize_creates(conn, workspace_id)
+        if folder_id is not None:
+            get_folder(conn, workspace_id, folder_id, subject_id=subject_id)
+        filename = (
+            (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1].replace("\x00", "")[:255] or None
+            if file else None
+        )
         row = insert_material(
             conn,
             material_id=material_id,
@@ -326,6 +340,9 @@ def create_material(
             storage_key=key,
             note_text=note_text,
             content_hash=digest,
+            folder_id=folder_id,
+            original_filename=filename,
+            folder_choice_explicit=keep_unfiled or folder_id is not None,
         )
     background.add_task(request_indexing, state, [row])
     return card(row)
@@ -351,41 +368,55 @@ def patch_material(
         body["author"] = body["author"] or None
 
     with state.documents.connection() as conn:
+        serialize_creates(conn, workspace_id)
         current = get_material(conn, workspace_id, material_id, lock="update")
-        if not body or (
-            current["status"] != "failed"
-            and all(current[field] == value for field, value in body.items())
-        ):
+        if not body:
             return card(current)
-        if "subject_id" in body:
-            get_subject(conn, workspace_id, body["subject_id"])
-        if "tag_id" in body:
-            verify_tag(conn, workspace_id, body["tag_id"])
-
         updated = current | body
+        switched_subject = updated["subject_id"] != current["subject_id"]
+        if switched_subject:
+            get_subject(conn, workspace_id, updated["subject_id"])
+            if "folder_id" not in body:
+                updated["folder_id"] = None
+                updated["folder_choice_explicit"] = False
+        if "tag_id" in body:
+            verify_tag(conn, workspace_id, updated["tag_id"])
+        if "folder_id" in body:
+            updated["folder_choice_explicit"] = True
+            if updated["folder_id"] is not None:
+                get_folder(conn, workspace_id, updated["folder_id"], subject_id=updated["subject_id"])
+        changed_fields = {
+            field for field in ("title", "author", "subject_id", "tag_id", "folder_id", "folder_choice_explicit")
+            if current[field] != updated[field]
+        }
+        should_index = bool(changed_fields & {"title", "author", "subject_id", "tag_id"}) or (
+            current["status"] == "failed" and bool(body.keys() - {"folder_id"})
+        )
+        if not changed_fields and not should_index:
+            return card(current)
         row = conn.execute(
             """
             UPDATE materials
-            SET title = %s, author = %s, subject_id = %s, tag_id = %s,
-                status = 'pending', index_revision = index_revision + 1
+            SET title = %s, author = %s, subject_id = %s, tag_id = %s, folder_id = %s,
+                folder_choice_explicit = %s,
+                status = CASE WHEN %s THEN 'pending' ELSE status END,
+                index_revision = index_revision + %s
             WHERE workspace_id = %s AND id = %s RETURNING *
             """,
             (
-                updated["title"],
-                updated["author"],
-                updated["subject_id"],
-                updated["tag_id"],
-                workspace_id,
-                material_id,
+                updated["title"], updated["author"], updated["subject_id"], updated["tag_id"],
+                updated["folder_id"], updated["folder_choice_explicit"], should_index,
+                int(should_index), workspace_id, material_id,
             ),
         ).fetchone()
-    background.add_task(request_indexing, state, [row])
+    if should_index:
+        background.add_task(request_indexing, state, [row])
     return card(row)
-
 
 @router.delete("/materials/{material_id}", status_code=204, dependencies=Owners)
 def delete_material(workspace_id: UUID, material_id: UUID, state: Services) -> Response:
     with state.documents.connection() as conn:
+        serialize_creates(conn, workspace_id)
         row = conn.execute(
             "DELETE FROM materials WHERE workspace_id = %s AND id = %s "
             "RETURNING storage_key, file_type",
