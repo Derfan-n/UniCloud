@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from .access import (
     Services,
+    WorkspaceAccess,
     account_workspace,
     owner_access,
     shared_workspace,
@@ -75,7 +76,9 @@ class ImportItem(BaseModel):
 class ImportBody(BaseModel):
     source_workspace_id: UUID
     subject_id: UUID | None = None
-    items: Annotated[list[ImportItem], Field(min_length=1, max_length=100)]
+    items: Annotated[list[ImportItem], Field(min_length=1, max_length=100)] | None = None
+    source_folder_id: UUID | None = None
+    scope_folder_id: UUID | None = None
 
 
 class MaterialCard(BaseModel):
@@ -109,12 +112,15 @@ def get_material(
     material_id: UUID,
     *,
     lock: Literal["share", "update"] | None = None,
+    folder_ids: list[UUID] | None = None,
 ):
     suffix = {None: "", "share": " FOR SHARE", "update": " FOR NO KEY UPDATE"}[lock]
-    row = conn.execute(
-        "SELECT * FROM materials WHERE workspace_id = %s AND id = %s" + suffix,
-        (workspace_id, material_id),
-    ).fetchone()
+    query = "SELECT * FROM materials WHERE workspace_id = %s AND id = %s"
+    args = [workspace_id, material_id]
+    if folder_ids is not None:
+        query += " AND folder_id = ANY(%s)"
+        args.append(folder_ids)
+    row = conn.execute(query + suffix, args).fetchone()
     if row is None:
         raise not_found()
     return row
@@ -211,13 +217,19 @@ def insert_material(
     ).fetchone()
 
 
-@router.get("/subjects", dependencies=Readers)
-def list_subjects(workspace_id: UUID, state: Services):
+@router.get("/subjects")
+def list_subjects(workspace_id: UUID, state: Services, workspace: WorkspaceAccess):
+    query = "SELECT id, name FROM subjects WHERE workspace_id = %s"
+    args = [workspace_id]
+    if (folder_ids := workspace.get("folder_ids")) is not None:
+        query += """
+            AND id IN (
+                SELECT subject_id FROM folders WHERE workspace_id = %s AND id = ANY(%s)
+            )
+        """
+        args.extend([workspace_id, folder_ids])
     with state.documents.connection() as conn:
-        return conn.execute(
-            "SELECT id, name FROM subjects WHERE workspace_id = %s ORDER BY name, id",
-            (workspace_id,),
-        ).fetchall()
+        return conn.execute(query + " ORDER BY name, id", args).fetchall()
 
 
 @router.post("/subjects", status_code=201, dependencies=Owners)
@@ -227,13 +239,19 @@ def create_subject(workspace_id: UUID, body: SubjectBody, state: Services):
         return insert_subject(conn, workspace_id, body.name)
 
 
-@router.get("/tags", dependencies=Readers)
-def list_tags(workspace_id: UUID, state: Services):
+@router.get("/tags")
+def list_tags(workspace_id: UUID, state: Services, workspace: WorkspaceAccess):
+    query = "SELECT id, name FROM tags WHERE workspace_id = %s"
+    args = [workspace_id]
+    if (folder_ids := workspace.get("folder_ids")) is not None:
+        query += """
+            AND id IN (
+                SELECT tag_id FROM materials WHERE workspace_id = %s AND folder_id = ANY(%s)
+            )
+        """
+        args.extend([workspace_id, folder_ids])
     with state.documents.connection() as conn:
-        return conn.execute(
-            "SELECT id, name FROM tags WHERE workspace_id = %s ORDER BY id",
-            (workspace_id,),
-        ).fetchall()
+        return conn.execute(query + " ORDER BY id", args).fetchall()
 
 
 def ensure_tag(conn, workspace_id: UUID, name: str):
@@ -271,13 +289,22 @@ def create_tag(workspace_id: UUID, body: TagBody, response: Response, state: Ser
         return tag
 
 
-@router.get("/materials", dependencies=Readers)
-def list_materials(workspace_id: UUID, state: Services, subject_id: UUID | None = None):
+@router.get("/materials")
+def list_materials(
+    workspace_id: UUID, state: Services, workspace: WorkspaceAccess,
+    subject_id: UUID | None = None, folder_id: UUID | None = None,
+):
     query = "SELECT * FROM materials WHERE workspace_id = %s"
     args = [workspace_id]
     if subject_id is not None:
         query += " AND subject_id = %s"
         args.append(subject_id)
+    if folder_id is not None:
+        query += " AND folder_id = %s"
+        args.append(folder_id)
+    if (folder_ids := workspace.get("folder_ids")) is not None:
+        query += " AND folder_id = ANY(%s)"
+        args.append(folder_ids)
     query += " ORDER BY created_at DESC, id"
     with state.documents.connection() as conn:
         return [card(row) for row in conn.execute(query, args)]
@@ -349,12 +376,14 @@ def create_material(
     return card(row)
 
 
-@router.get("/materials/{material_id}", dependencies=Readers)
+@router.get("/materials/{material_id}")
 def material_details(
-    workspace_id: UUID, material_id: UUID, state: Services
+    workspace_id: UUID, material_id: UUID, state: Services, workspace: WorkspaceAccess,
 ) -> MaterialCard:
     with state.documents.connection() as conn:
-        return card(get_material(conn, workspace_id, material_id))
+        return card(get_material(
+            conn, workspace_id, material_id, folder_ids=workspace.get("folder_ids")
+        ))
 
 
 @router.patch("/materials/{material_id}", dependencies=Owners)
@@ -439,11 +468,15 @@ def delete_material(workspace_id: UUID, material_id: UUID, state: Services) -> R
 
 
 @router.get(
-    "/materials/{material_id}/file", dependencies=Readers, response_class=FileResponse
+    "/materials/{material_id}/file", response_class=FileResponse
 )
-def read_file(workspace_id: UUID, material_id: UUID, state: Services):
+def read_file(
+    workspace_id: UUID, material_id: UUID, state: Services, workspace: WorkspaceAccess,
+):
     with state.documents.connection() as conn:
-        row = get_material(conn, workspace_id, material_id)
+        row = get_material(
+            conn, workspace_id, material_id, folder_ids=workspace.get("folder_ids")
+        )
     if row["storage_key"] is None:
         raise not_found()
     path = state.settings.storage_root / row["storage_key"]
@@ -563,6 +596,20 @@ def find_duplicate(conn, workspace_id: UUID, source: dict):
     ).fetchone()
 
 
+def import_folder_target(conn, workspace_id: UUID, subject_id: UUID, source_folder: dict):
+    from .folders import insert_folder
+
+    existing = conn.execute(
+        """
+        SELECT id FROM folders
+        WHERE workspace_id = %s AND subject_id = %s
+          AND lower(name COLLATE pg_c_utf8) = lower(%s COLLATE pg_c_utf8)
+        """,
+        (workspace_id, subject_id, source_folder["name"]),
+    ).fetchone()
+    return (existing or insert_folder(conn, workspace_id, subject_id, source_folder["name"]))["id"]
+
+
 @router.post("/imports")
 def import_materials(
     workspace_id: UUID,
@@ -571,6 +618,8 @@ def import_materials(
     state: Services,
     background: BackgroundTasks,
 ):
+    from .folders import get_folder
+
     imported = []
     results = []
     with state.users.connection() as users:
@@ -583,23 +632,60 @@ def import_materials(
             if shared_workspace(users, request, workspace_id):
                 raise error(403, "read_only", "Ссылка даёт доступ только для чтения")
             raise not_found()
-        # This lock keeps revocation ordered with the commit of the independent copies.
-        if not shared_workspace(users, request, body.source_workspace_id, lock=True):
+        if (body.source_folder_id is None) == (body.items is None):
+            raise error(422, "invalid_import_selection", "Выберите папку или материалы")
+        if body.source_workspace_id == workspace_id:
+            raise error(422, "invalid_import_source", "Выберите другую библиотеку")
+        if (
+            body.scope_folder_id is not None and body.source_folder_id is not None
+            and body.scope_folder_id != body.source_folder_id
+        ):
             raise not_found()
+        # The grant lock orders revocation with the commit of independent copies.
+        granted = shared_workspace(
+            users, request, body.source_workspace_id, lock=True,
+            scope_folder_id=body.scope_folder_id,
+        )
+        if granted is None:
+            raise not_found()
+        folder_ids = granted["folder_ids"]
 
         with (
+            file_writes(state.settings.storage_root) as writes,
             state.documents.connection() as docs,
             docs.transaction(),
-            file_writes(state.settings.storage_root) as writes,
         ):
+            # A consistent lock order also covers concurrent A-to-B and B-to-A imports.
+            for workspace in sorted({workspace_id, body.source_workspace_id}):
+                serialize_creates(docs, workspace)
+
             if body.subject_id is not None:
                 get_subject(docs, workspace_id, body.subject_id)
-            serialize_creates(docs, workspace_id)
-            for item in body.items:
-                # Hold the source row until its independent file copy is committed.
-                source = get_material(
-                    docs, body.source_workspace_id, item.material_id, lock="share"
-                )
+
+            if body.source_folder_id is not None:
+                if folder_ids is not None and body.source_folder_id not in folder_ids:
+                    raise not_found()
+                get_folder(docs, body.source_workspace_id, body.source_folder_id)
+                sources = [
+                    (source, None)
+                    for source in docs.execute(
+                        """
+                        SELECT * FROM materials WHERE workspace_id = %s AND folder_id = %s
+                        ORDER BY created_at, id FOR SHARE
+                        """,
+                        (body.source_workspace_id, body.source_folder_id),
+                    ).fetchall()
+                ]
+            else:
+                sources = [
+                    (get_material(
+                        docs, body.source_workspace_id, item.material_id,
+                        lock="share", folder_ids=folder_ids,
+                    ), item.title)
+                    for item in body.items
+                ]
+
+            for source, title in sources:
                 duplicate = find_duplicate(docs, workspace_id, source)
                 if duplicate:
                     results.append(
@@ -619,6 +705,14 @@ def import_materials(
                     subject_id = ensure_subject(
                         docs, workspace_id, source_subject["name"]
                     )
+                target_folder = None
+                if source["folder_id"] is not None:
+                    source_folder = get_folder(
+                        docs, body.source_workspace_id, source["folder_id"],
+                        subject_id=source["subject_id"],
+                    )
+                    # Create only after the duplicate check, inside the copy transaction.
+                    target_folder = import_folder_target(docs, workspace_id, subject_id, source_folder)
 
                 tag_id = None
                 if source["tag_id"] is not None:
@@ -648,13 +742,16 @@ def import_materials(
                     workspace_id=workspace_id,
                     subject_id=subject_id,
                     tag_id=tag_id,
-                    title=item.title or source["title"],
+                    title=title or source["title"],
                     author=source["author"],
                     file_type=source["file_type"],
                     storage_key=key,
                     note_text=source["note_text"],
                     content_hash=source["content_hash"],
                     source_material_id=source["id"],
+                    folder_id=target_folder,
+                    original_filename=source["original_filename"],
+                    folder_choice_explicit=target_folder is not None,
                 )
                 imported.append(row)
                 results.append(
