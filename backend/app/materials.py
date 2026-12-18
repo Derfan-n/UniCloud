@@ -13,6 +13,7 @@ from fastapi import (
     Response,
     UploadFile,
 )
+from fastapi import HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, StringConstraints
 
@@ -458,50 +459,88 @@ def read_file(workspace_id: UUID, material_id: UUID, state: Services):
     )
 
 
-@router.get("/search", dependencies=Readers)
+@router.get("/search")
 def search_workspace(
     workspace_id: UUID,
     state: Services,
+    workspace: Annotated[dict, Depends(workspace_access)],
     q: Annotated[str, Query(max_length=1000)] = "",
 ):
-    query = q.strip()
+    query = q.replace("\x00", " ").strip()
     if not query:
-        return {"items": []}
-    matches = find_matches(state, workspace_id, query)
-    if not matches:
-        return {"items": []}
+        return {"items": [], "folders": []}
+    scope = workspace.get("folder_ids")
+    # Folder matches use current metadata rather than waiting on reindexing.
+    # A standalone work identifier uses the same work-number parser as proposals,
+    # so ЛР4, ЛР40 and ПР4 do not become equivalent substring matches.
+    from .organization import NUMBERED, normalize, numbered
+
+    work_key = numbered(query) if NUMBERED.fullmatch(normalize(query)) else {}
+    search_error = None
+    try:
+        matches = find_matches(state, workspace_id, query, folder_ids=scope)
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        matches, search_error = [], exc
+
     with state.documents.connection() as conn:
+        folders = conn.execute(
+            """
+            SELECT f.id, f.subject_id, f.name, s.name AS subject, count(m.id) AS material_count
+            FROM folders f JOIN subjects s ON (s.workspace_id,s.id)=(f.workspace_id,f.subject_id)
+            LEFT JOIN materials m ON (m.workspace_id,m.folder_id)=(f.workspace_id,f.id)
+            WHERE f.workspace_id = %s AND (%s::uuid[] IS NULL OR f.id = ANY(%s))
+              AND (%s OR strpos(lower(translate(f.name,'Ёё','Ее') COLLATE pg_c_utf8),
+                                lower(translate(%s,'Ёё','Ее') COLLATE pg_c_utf8)) > 0)
+            GROUP BY f.id, s.id ORDER BY (lower(f.name COLLATE pg_c_utf8) = lower(%s COLLATE pg_c_utf8)) DESC,
+                                       lower(f.name COLLATE pg_c_utf8), f.id
+            """,
+            (workspace_id, scope, scope, bool(work_key), query, query),
+        ).fetchall()
+        if work_key:
+            folders = [f for f in folders if numbered(f["name"]).keys() == work_key.keys()]
+        folders = folders[:30]
+        if search_error and not folders:
+            raise search_error
         rows = conn.execute(
             """
-            SELECT m.id, m.workspace_id, m.title, m.file_type, s.name AS subject
+            SELECT m.id, m.workspace_id, m.title, m.file_type, m.subject_id, m.folder_id,
+                   s.name AS subject, f.name AS folder_name
             FROM materials AS m JOIN subjects AS s
               ON s.workspace_id = m.workspace_id AND s.id = m.subject_id
-            WHERE m.workspace_id = %s AND m.id = ANY(%s)
+            LEFT JOIN folders f ON f.workspace_id = m.workspace_id AND f.id = m.folder_id
+            WHERE m.workspace_id = %s AND (%s::uuid[] IS NULL OR m.folder_id = ANY(%s))
+              AND (m.id = ANY(%s::uuid[]) OR m.folder_id = ANY(%s::uuid[]))
+            ORDER BY (m.id = ANY(%s::uuid[])) DESC, m.created_at DESC, m.id LIMIT 60
             """,
-            (workspace_id, [match.material_id for match in matches]),
+            (workspace_id, scope, scope, [m.material_id for m in matches],
+             [f["id"] for f in folders], [m.material_id for m in matches]),
         ).fetchall()
     materials = {row["id"]: row for row in rows}
+    by_id = {match.material_id: match for match in matches}
+    ranked = list(dict.fromkeys([*(m.material_id for m in matches), *materials]))
     items = []
-    for match in matches:
-        row = materials.get(match.material_id)
-        if row is not None:
-            items.append(
-                {
-                    "material_id": row["id"],
-                    "title": row["title"],
-                    "subject": row["subject"],
-                    "file_type": row["file_type"],
-                    "page": match.page if row["file_type"] == "pdf" else None,
-                    "snippet": match.snippet,
-                    "open_url": open_url(row),
-                    **(
-                        {"pages": match.pages[:3]}
-                        if row["file_type"] == "pdf" and match.pages
-                        else {}
-                    ),
-                }
-            )
-    return {"items": items}
+    for material_id in ranked:
+        row = materials.get(material_id)
+        if row is None:
+            continue
+        match = by_id.get(material_id)
+        is_pdf = row["file_type"] == "pdf"
+        items.append({
+            "material_id": material_id,
+            "title": row["title"],
+            "subject": row["subject"],
+            "subject_id": row["subject_id"],
+            "folder_id": row["folder_id"],
+            "folder_name": row["folder_name"],
+            "file_type": row["file_type"],
+            "page": match.page if match and is_pdf else None,
+            "snippet": match.snippet if match else None,
+            "open_url": open_url(row),
+            **({"pages": match.pages[:3]} if match and is_pdf and match.pages else {}),
+        })
+    return {"items": items, "folders": folders}
 
 
 def find_duplicate(conn, workspace_id: UUID, source: dict):

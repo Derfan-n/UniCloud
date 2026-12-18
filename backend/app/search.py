@@ -48,11 +48,14 @@ def request_indexing(state: State, rows: list[dict]) -> None:
             )
 
 
-def find_matches(state: State, workspace_id: UUID, query: str) -> list[Match]:
+def find_matches(
+    state: State, workspace_id: UUID, query: str, *, folder_ids: list[UUID] | None = None
+) -> list[Match]:
+    payload = {"workspace_id": str(workspace_id), "query": query}
+    if folder_ids is not None:
+        payload["folder_ids"] = [str(folder_id) for folder_id in folder_ids]
     try:
-        response = state.search.post(
-            "/internal/search", json={"workspace_id": str(workspace_id), "query": query}
-        )
+        response = state.search.post("/internal/search", json=payload)
         response.raise_for_status()
     except httpx.HTTPError as exc:
         raise error(503, "search_unavailable", "Поиск временно недоступен") from exc

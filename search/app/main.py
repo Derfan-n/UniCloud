@@ -25,6 +25,7 @@ class IndexRequest(BaseModel):
 
 class SearchRequest(BaseModel):
     workspace_id: UUID
+    folder_ids: list[UUID] | None = None
     query: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)]
 
 
@@ -113,6 +114,7 @@ def create_app(settings: Settings | None = None):
                 body.workspace_id,
                 body.query,
                 state.config.min_similarity,
+                folder_ids=body.folder_ids,
             )
         }
 

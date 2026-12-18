@@ -29,6 +29,7 @@ SEARCH_SQL = """
                         THEN q.terms || q.variant ELSE q.terms END AS terms
         ) AS matched
         WHERE f.workspace_id = %(workspace)s AND m.status = 'ready'
+          AND (%(folders)s::uuid[] IS NULL OR m.folder_id = ANY(%(folders)s))
           AND f.index_revision = m.index_revision AND f.terms @@ matched.terms
     ), lexical_best AS (
         SELECT DISTINCT ON (material_id) material_id, page, content,
@@ -44,6 +45,7 @@ SEARCH_SQL = """
         FROM search_index.fragments AS f
         JOIN public.materials AS m ON (m.workspace_id, m.id) = (f.workspace_id, f.material_id)
         WHERE f.workspace_id = %(workspace)s AND m.status = 'ready'
+          AND (%(folders)s::uuid[] IS NULL OR m.folder_id = ANY(%(folders)s))
           AND f.index_revision = m.index_revision
     ), vector_best AS (
         SELECT DISTINCT ON (material_id) material_id, page, content, distance
@@ -103,7 +105,10 @@ def snippet(text: str | None, query: str) -> str | None:
     )
 
 
-def search(pool, model: E5, workspace_id: UUID, query: str, min_similarity: float):
+def search(
+    pool, model: E5, workspace_id: UUID, query: str, min_similarity: float, *,
+    folder_ids: list[UUID] | None = None,
+):
     query = query.replace("\0", " ")
     if not any(char.isalnum() for char in query):
         return []
@@ -118,6 +123,7 @@ def search(pool, model: E5, workspace_id: UUID, query: str, min_similarity: floa
             SEARCH_SQL,
             {
                 "workspace": workspace_id,
+                "folders": folder_ids,
                 "query": query,
                 "variant": variant,
                 "surnames": re.findall(surname, normalized),
