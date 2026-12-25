@@ -52,7 +52,7 @@
 | Копии папок и материалов | `test_single_and_full_folder_import_keep_structure_and_recipient_changes`, `test_folder_import_does_not_create_empty_folders_for_deduplicated_files`, `test_folder_import_validates_full_selection_before_copying`, `test_folder_import_storage_error_rolls_back_first_copy`. |
 | Миграция | `test_folder_upgrade_preserves_old_untagged_and_tagged_materials`, прежняя миграция тегов и чистый запуск Docker. |
 
-Backend и Search проверяются командами [из README](../README.md#проверка). Chrome: в `frontend/` запустите `npm test` для контрактных сценариев и `TEST_URL=http://127.0.0.1:15227 npm run test:api` для реального тестового Compose-проекта. Помимо браузера, API-сценарий из начала документа воспроизводится командой:
+Backend и Search проверяются командами [из инструкции](MVP-verification.md#запуск). Chrome: в `frontend/` запустите `npm test` для контрактных сценариев и `TEST_URL=http://127.0.0.1:15227 npm run test:api` для реального тестового Compose-проекта. Помимо браузера, API-сценарий из начала документа воспроизводится командой:
 
 ```sh
 TEST_URL=http://127.0.0.1:15227 python deploy/smart_folders_acceptance.py
