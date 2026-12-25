@@ -4,7 +4,7 @@ from urllib.parse import parse_qs, urlsplit
 import jwt
 
 from app import chatgpt
-from test_api import register, subject
+from test_api import create, register, subject
 
 
 def test_loopback_oauth_and_assistant_without_api_key(scenario, monkeypatch):
@@ -12,6 +12,8 @@ def test_loopback_oauth_and_assistant_without_api_key(scenario, monkeypatch):
     _, base = register(client)
     sid = subject(client, base)
     folder = client.post(base + "/folders", json={"subject_id": sid, "name": "ЛР4"}).json()["id"]
+    note = create(client, base, sid, note="Материалы к защите")
+    client.patch(base + "/materials/" + note["id"], json={"folder_id": folder}).raise_for_status()
     connection = base + "/assistant/chatgpt"
     monkeypatch.setattr(chatgpt, "local_origin", lambda _: "http://testserver")
     monkeypatch.setattr(chatgpt.JWKS, "get_signing_key_from_jwt", lambda _: type("Jwk", (), {"key": "stub"})())
@@ -70,9 +72,32 @@ def test_loopback_oauth_and_assistant_without_api_key(scenario, monkeypatch):
     assert client.get(connection).json()["connected"] is False
 
 
-def test_source_is_required_and_file_history_is_separate_from_folder(scenario, monkeypatch):
-    from test_api import create
+def test_empty_folder_cannot_send_messages_even_after_last_material_is_removed(scenario, monkeypatch):
+    owner = scenario.owner
+    _, base = register(owner)
+    sid = subject(owner, base)
+    folder = owner.post(base + "/folders", json={"subject_id": sid, "name": "ЛР4"}).json()["id"]
+    note = create(owner, base, sid, note="Краткая теория")
+    path = base + "/materials/" + note["id"]
+    owner.patch(path, json={"folder_id": folder}).raise_for_status()
+    endpoint = base + "/assistant"
+    query = {"folder_id": folder}
+    assert owner.get(endpoint, params=query).json()["materials"] == 1
+    owner.delete(path).raise_for_status()
 
+    def unexpected_request(*args):
+        raise AssertionError("Empty folder reached the provider")
+
+    monkeypatch.setattr(chatgpt, "complete", unexpected_request)
+    body = {"message": "Объясни тему", "model": "gpt-6-test", "provider": "chatgpt"}
+    for url in (endpoint + "?folder_id=" + folder, base + f"/folders/{folder}/assistant"):
+        response = owner.post(url, json=body)
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == "ai_folder_empty"
+    assert owner.get(endpoint, params=query).json()["turns"] == []
+
+
+def test_source_is_required_and_file_history_is_separate_from_folder(scenario, monkeypatch):
     owner = scenario.owner
     _, base = register(owner)
     assert owner.get("/api/me").json()["email"].endswith("@example.test")
@@ -116,8 +141,6 @@ def test_source_is_required_and_file_history_is_separate_from_folder(scenario, m
 
 
 def test_selected_materials_share_context_and_are_deleted_atomically(scenario, monkeypatch):
-    from test_api import create
-
     owner = scenario.owner
     _, base = register(owner)
     first = create(owner, base, subject(owner, base), title="Сигналы", note="Ряд Фурье")

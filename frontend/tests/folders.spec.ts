@@ -428,6 +428,84 @@ test('Карточка открывается по клику, выбранны�
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
 })
 
+test('Помощник получает выбранные карточки предмета и отдельный файл внутри папки', async ({ page }) => {
+  await fixture(page)
+  await openSubject(page)
+  const study = page.getByRole('button', { name: /^Подготовиться с помощником/ })
+  for (const name of [sample, method])
+    await page.getByRole('button', { name: 'Выбрать ' + name }).click()
+  await study.click()
+  await expect(page.locator('.studySelectedFiles li')).toHaveText([sample, method])
+
+  await page.getByRole('button', { name: 'Все материалы', exact: true }).click()
+  await openSubject(page)
+  await fileFolder(page, lab.name).click()
+  await page.getByRole('button', { name: 'Выбрать ' + sample }).click()
+  const request = page.waitForRequest('**/assistant?material_id=m4')
+  await study.click()
+  await request
+  await expect(page.locator('.studyContextTitle strong')).toHaveText(sample)
+})
+
+test('Фильтр формата и поиск снимают скрытое выделение перед разбором', async ({ page }) => {
+  await fixture(page)
+  const selectMethod = page.getByRole('button', { name: 'Выбрать ' + method })
+  await selectMethod.click()
+  const format = page.getByLabel('Формат', { exact: true })
+  await format.selectOption('pdf')
+  await expect(page.locator('.selection')).toHaveCount(0)
+  await format.selectOption('')
+  await expect(selectMethod).toHaveAttribute('aria-pressed', 'false')
+  await selectMethod.click()
+  await page.getByLabel('Поиск по базе').fill(lab.name)
+  await page.getByRole('button', { name: 'Выбрать ' + sample }).click()
+  await page.getByRole('button', { name: 'Подготовиться с помощником (1)' }).click()
+  await expect(page.locator('.studyContextTitle strong')).toHaveText(sample)
+})
+
+test('Пустую папку нельзя выбрать для чата, в опустевшую нельзя отправить вопрос', async ({ page }) => {
+  await fixture(page)
+  await page.route('**/assistant/chatgpt', route => route.fulfill({ json: { connected: true, email: '' } }))
+  await page.route('**/assistant/chatgpt/models', route => route.fulfill({ json: [{ id: 'm', name: 'GPT' }] }))
+  await page.route('**/assistant?folder_id=f1', route => route.fulfill({
+    json: { folder: lab.name, materials: 0, pending: 0, revision: 0, turns: [] },
+  }))
+  await page.reload()
+  await openSubject(page)
+  await page.getByRole('button', { name: 'Новая папка' }).click()
+  await page.getByLabel('Название папки').fill('Архив')
+  await page.getByRole('button', { name: 'Создать папку', exact: true }).click()
+  await fileFolder(page, 'Архив').click()
+  await expect(page.getByRole('button', { name: /^Подготовиться с помощником/ })).toBeDisabled()
+  await page.getByRole('button', { name: 'Цифровой помощник', exact: true }).click()
+  await page.getByRole('button', { name: 'Выбрать папку' }).click()
+  const picker = page.getByRole('dialog')
+  await expect(picker.getByRole('button', { name: /Архив/ })).toBeDisabled()
+  await picker.getByRole('button', { name: /ЛР4/ }).click()
+  await expect(page.getByText(/В папке пока нет материалов/)).toBeVisible()
+  await expect(page.getByLabel('Сообщение помощнику')).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Отправить' })).toBeDisabled()
+})
+
+test('Выбранная модель восстанавливается после перезагрузки, если доступна', async ({ page }) => {
+  await fixture(page)
+  const models = [{ id: 'first', name: 'Первая' }, { id: 'second', name: 'Вторая' }]
+  await page.route('**/assistant/chatgpt', route => route.fulfill({ json: { connected: true, email: '' } }))
+  await page.route('**/assistant/chatgpt/models', route => route.fulfill({ json: models }))
+  const model = page.getByLabel('Модель ChatGPT')
+  async function reloadProfile() {
+    await page.reload()
+    await page.getByRole('button', { name: 'Аккаунт', exact: true }).click()
+  }
+  await reloadProfile()
+  await model.selectOption('second')
+  await reloadProfile()
+  await expect(model).toHaveValue('second')
+  models.pop()
+  await reloadProfile()
+  await expect(model).toHaveValue('first')
+})
+
 test('История находится между меню и чатом и открывает диалог с несколькими файлами', async ({ page }) => {
   await fixture(page)
   await page.route('**/assistant/chatgpt', route => route.fulfill({ json: { connected: true, email: '' } }))

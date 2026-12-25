@@ -37,6 +37,32 @@ async function openFolder(page: Page, name: string) {
   await expect(page.locator('h1')).toContainText(name)
 }
 
+test('Docker: после фильтрации удаляются только видимые выбранные материалы', async ({ page }) => {
+  await owner(page)
+  await add(page, 'Теория')
+  await button(page, 'Добавить материал').click()
+  await button(page, 'Заметка').click()
+  await page.getByLabel('Название', { exact: true }).fill('Конспект')
+  await page.getByLabel('Текст заметки').fill('Отдельный материал')
+  await page.locator('select[name=tag_id]').selectOption('new')
+  await page.getByLabel('Название тега').fill('Разбор')
+  await button(page, 'Добавить').click()
+  await button(page, 'Выбрать Теория').click()
+  await button(page, 'Выбрать Конспект').click()
+  await page.getByLabel('Тег', { exact: true }).selectOption({ label: 'Разбор' })
+  await expect(page.locator('.card')).toHaveCount(1)
+  await expect(button(page, 'Переместить выбранные (1)')).toBeVisible()
+  await expect(button(page, 'Подготовиться с помощником (1)')).toBeVisible()
+  await button(page, 'Удалить').click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('Конспект')
+  await dialog.getByRole('button', { name: 'Удалить', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await page.reload()
+  await expect(button(page, 'Открыть Теория')).toBeVisible()
+  await expect(page.locator('.card')).toHaveCount(1)
+})
+
 test('Docker: создание из подсказки, позднее добавление, перенос и поиск по текущей папке', async ({
   page,
 }) => {

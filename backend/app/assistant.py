@@ -329,7 +329,9 @@ def assistant(workspace_id: UUID, body: AssistantRequest, state: Services, scope
         raise error(409, "ai_history_conflict", "Диалог изменился в другой вкладке. Откройте его заново.")
     title, inventory, sources = collect_context(state, workspace_id, scope, body.message)
     messages = [{"role": "system", "content": SYSTEM + "\nТекущий режим: " + SKILLS[body.mode]}]
-    if not sources and inventory:
+    if not inventory:
+        raise error(409, "ai_folder_empty", "В папке пока нет материалов. Выберите другую папку или файл.")
+    if not sources:
         raise error(409, "ai_source_unavailable",
                     "Текст материала пока недоступен. Дождитесь индексации или выберите другой файл.")
     context = json.dumps({"title": title, "inventory": inventory, "sources": sources}, ensure_ascii=False)

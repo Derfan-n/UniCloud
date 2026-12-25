@@ -228,7 +228,7 @@ export type AssistantAnswer = {
   context_count: number
   revision: number
 }
-export type StudySource = { kind: 'material' | 'folder'; id: string; label: string; subject: string; format?: string }
+export type StudySource = { kind: 'material' | 'folder'; id: string; label: string; subject: string; format?: string; empty?: boolean }
 export type StudyTarget = StudySource | { kind: 'materials'; files: StudySource[] }
 export type StudySelection = Pick<StudySource, 'kind' | 'id'> | { kind: 'materials'; ids: string[] }
 export type StudyConversation = { source: StudySelection; title: string; updated_at: string | null }

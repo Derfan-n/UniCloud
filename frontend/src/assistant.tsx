@@ -8,6 +8,7 @@ export type ChatGPTPlan = { email: string; model: string }
 export type PlanModel = { id: string; name: string }
 
 export function useChatGPTPlan(workspaceId: string, editable: boolean) {
+  const modelKey = 'polka/chatgpt-model/' + workspaceId
   const [plan, setPlan] = useState<ChatGPTPlan>()
   const [models, setModels] = useState<PlanModel[]>([])
   const [error, setError] = useState('')
@@ -25,7 +26,12 @@ export function useChatGPTPlan(workspaceId: string, editable: boolean) {
         const available = await client.chatgptModels()
         if (disposed) return
         setModels(available)
-        setPlan({ email: status.email, model: available[0]?.id ?? '' })
+        let preferred: string | null = null
+        try {
+          preferred = localStorage.getItem(modelKey)
+        } catch { /* Browser storage is optional. */ }
+        const model = available.find((item) => item.id === preferred) ?? available[0]
+        setPlan({ email: status.email, model: model?.id ?? '' })
         if (!available.length) setError('Для этого аккаунта не нашлось доступных моделей.')
       } catch (e) {
         if (!disposed) setError(message(e))
@@ -34,8 +40,15 @@ export function useChatGPTPlan(workspaceId: string, editable: boolean) {
       }
     })()
     return () => { disposed = true }
-  }, [workspaceId, editable])
-  return { plan, setPlan, models, error, loading }
+  }, [workspaceId, editable, modelKey])
+
+  function chooseModel(model: string) {
+    setPlan(previous => previous && { ...previous, model })
+    try {
+      localStorage.setItem(modelKey, model)
+    } catch { /* Keep the choice in memory when storage is disabled. */ }
+  }
+  return { plan, setPlan, chooseModel, models, error, loading }
 }
 
 type ChatGPTConnection = ReturnType<typeof useChatGPTPlan>
@@ -85,10 +98,8 @@ export function ChatGPTConnectionForm({ workspaceId, chatgpt }: {
       <p className="aiSuccess" role="status">ChatGPT подключён{chatgpt.plan.email ? ' · ' + chatgpt.plan.email : ''}</p>
       <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Лимиты и доступ в ChatGPT</a>
       {chatgpt.models.length > 0 && <label className="aiModel">Модель
-        <span className="aiModelField"><select aria-label="Модель ChatGPT" value={chatgpt.plan.model} onChange={(e) => {
-          const selected = e.target.value
-          chatgpt.setPlan(previous => previous && { ...previous, model: selected })
-        }}>
+        <span className="aiModelField"><select aria-label="Модель ChatGPT" value={chatgpt.plan.model}
+          onChange={(e) => chatgpt.chooseModel(e.target.value)}>
           {chatgpt.models.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
         </select><ChevronDown size={16} aria-hidden="true" /></span>
       </label>}
@@ -197,9 +208,10 @@ function SourcePicker({ workspaceId, kind, options, close, choose }: {
         </label>
         <div className="studySourceList">
           {filtered.map((item) => (
-            <button type="button" className="outline studySourceOption" key={item.id} onClick={() => choose(item)}>
+            <button type="button" className="outline studySourceOption" key={item.id}
+              disabled={item.empty} onClick={() => choose(item)}>
               <Icon size={18} aria-hidden="true" />
-              <span><strong>{item.label}</strong><small>{[item.subject, item.format].filter(Boolean).join(' · ')}</small></span>
+              <span><strong>{item.label}</strong><small>{[item.subject, item.format, item.empty && 'Пустая папка'].filter(Boolean).join(' · ')}</small></span>
             </button>
           ))}
           {searching && <p className="studySearchStatus" role="status">Ищем по содержимому…</p>}
@@ -342,29 +354,35 @@ function StudyChat({ workspaceId, source, sourceKey, chatgpt, onAccount, onHisto
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState('')
   const [pending, setPending] = useState(0)
+  const emptyFolder = source.kind === 'folder' && Boolean(source.empty)
+  const [emptyOnServer, setEmptyOnServer] = useState(false)
+  const empty = emptyFolder || emptyOnServer
   const messages = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const running = useRef(false)
   const connected = Boolean(chatgpt.plan?.model)
+  const canSend = connected && historyReady && !empty
 
   useEffect(() => {
     let disposed = false
+    setHistoryReady(false)
     assistantApi(workspaceId).info(source).then((info) => {
       if (disposed) return
+      setEmptyOnServer(info.materials === 0)
       setPending(info.pending)
       setTurns(info.turns)
       setRevision(info.revision)
       setHistoryReady(true)
     }).catch((e) => { if (!disposed) setProblem(message(e)) })
     return () => { disposed = true }
-  }, [workspaceId, source.kind, sourceKey])
+  }, [workspaceId, source.kind, sourceKey, emptyFolder])
   useEffect(() => {
     const pane = messages.current
     if (pane && (turns.length || busy)) pane.scrollTop = pane.scrollHeight
   }, [turns, busy])
 
   async function send(text: string, selected: AssistantMode = mode) {
-    if (!text.trim() || !historyReady || running.current || !chatgpt.plan?.model) return
+    if (!text.trim() || !canSend || running.current || !chatgpt.plan?.model) return
     running.current = true
     setProblem('')
     setDraft('')
@@ -412,11 +430,12 @@ function StudyChat({ workspaceId, source, sourceKey, chatgpt, onAccount, onHisto
         </button>
       </div>}
       <div ref={messages} className="assistantMessages" aria-live="polite">
-        {!turns.length && <div className="assistantWelcome">
+        {empty && <p role="status">В папке пока нет материалов. Выбери другой файл или папку.</p>}
+        {!turns.length && !empty && <div className="assistantWelcome">
           <div className="assistantIcon"><Sparkles /></div>
           <h2>{source.kind === 'materials' ? 'Что разобрать по файлам?' : 'Что разобрать по материалу?'}</h2>
           <p>{source.kind === 'materials' ? 'Задай вопрос по выбранным файлам.' : 'Задай вопрос по выбранному материалу.'}</p>
-          {connected && <div className="quickSkills">{skills.map((s) => {
+          {canSend && <div className="quickSkills">{skills.map((s) => {
             const prompt = s.id === 'report' && source.kind === 'materials'
               ? 'Кратко разбери главное в выбранных файлах.' : s.prompt
             return (
@@ -446,12 +465,12 @@ function StudyChat({ workspaceId, source, sourceKey, chatgpt, onAccount, onHisto
         {problem && <Alert>{problem}</Alert>}
       </div>
       <form className="assistantInput" onSubmit={(e: FormEvent) => { e.preventDefault(); void send(draft) }}>
-        <textarea ref={input} aria-label="Сообщение помощнику" placeholder={connected ? "Напиши вопрос…" : "Подключи ChatGPT в аккаунте"} value={draft} maxLength={6000}
-          disabled={busy || !connected} onChange={e => setDraft(e.target.value)}
+        <textarea ref={input} aria-label="Сообщение помощнику" placeholder={empty ? 'Папка пуста' : connected ? "Напиши вопрос…" : "Подключи ChatGPT в аккаунте"} value={draft} maxLength={6000}
+          disabled={busy || !canSend} onChange={e => setDraft(e.target.value)}
           onKeyDown={e => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(draft) }
           }} />
-        <button className="primary" type="submit" disabled={!connected || busy || !historyReady || !draft.trim()} aria-label="Отправить">
+        <button className="primary" type="submit" disabled={!canSend || busy || !draft.trim()} aria-label="Отправить">
           <Send />
         </button>
       </form>

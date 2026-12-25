@@ -187,7 +187,7 @@ export function Library({ user, id, scope, shareToken, login }: Props) {
     folders?: FolderHit[]
     error?: string
   }>()
-  const [selected, select] = useState<Selection[]>([])
+  const [selection, select] = useState<Selection[]>([])
   const [toDelete, setToDelete] = useState<CopyItem[]>([])
   const [batch, setBatch] = useState<CopyItem[]>([])
   const [batchFolder, setBatchFolder] = useState<string>()
@@ -391,6 +391,7 @@ export function Library({ user, id, scope, shareToken, login }: Props) {
     })),
     ...folders.map((item) => ({
       kind: 'folder' as const, id: item.id, label: item.name, subject: nameOf(subjects, item.subject_id),
+      empty: item.material_count === 0,
     })),
   ] : []
   const studyFiles = studyKey?.kind === 'materials' ? studyKey.ids.flatMap((id) => {
@@ -405,8 +406,6 @@ export function Library({ user, id, scope, shareToken, login }: Props) {
     reset('ai')
   }
   const byId = new Map(all.map((m) => [m.id, m]))
-  const hasStudySelection = tab === 'all' && selected.length > 0
-  const canMove = selected.every((item) => item.origin?.subject_id === selected[0].origin?.subject_id)
   const matches: Entry[] = q
     ? (found?.items || []).map((h) => ({ tag: '', ...byId.get(h.material_id), ...h, id: h.material_id }))
     : all.filter((m) => {
@@ -428,6 +427,14 @@ export function Library({ user, id, scope, shareToken, login }: Props) {
   else if (!q && tab === 'recent') items.sort((a, b) => recent.indexOf(a.id) - recent.indexOf(b.id))
   const headingCount = items.length + (q ? visibleFolders.length : 0)
   const waiting = q && found?.query !== q
+  // Drop hidden cards before rendering any bulk action, including while a new search loads.
+  const visibleIds = new Set(waiting ? [] : items.map((item) => item.id))
+  const selected = selection.filter((item) => visibleIds.has(item.id))
+  if (selected.length !== selection.length) select(selected)
+  const hasStudySelection = selected.length > 0
+  const emptyStudyFolder = !hasStudySelection && activeFolder?.material_count === 0
+  const canMove = selected.every((item) => item.origin?.subject_id === selected[0].origin?.subject_id)
+  const deletionChanged = toDelete.some((item) => !selected.some((entry) => entry.id === item.id))
   function goFolder(item: FolderData) {
     reset(item.subject_id)
     setFolder(item.id)
@@ -838,11 +845,16 @@ export function Library({ user, id, scope, shareToken, login }: Props) {
             </h1>
             <div className="folderButtons">
               {!guest && (!q || hasStudySelection) && (
-                <button className="outline" onClick={() => {
-                  if (hasStudySelection) studySelected()
-                  else if (activeFolder) openAI('folder', activeFolder.id)
-                  else openAI()
-                }}>
+                <button
+                  className="outline"
+                  disabled={emptyStudyFolder}
+                  title={emptyStudyFolder ? 'В папке пока нет материалов' : undefined}
+                  onClick={() => {
+                    if (hasStudySelection) studySelected()
+                    else if (activeFolder) openAI('folder', activeFolder.id)
+                    else openAI()
+                  }}
+                >
                   <GraduationCap /> Подготовиться с помощником{hasStudySelection ? ' (' + selected.length + ')' : ''}
                 </button>
               )}
@@ -1395,14 +1407,14 @@ export function Library({ user, id, scope, shareToken, login }: Props) {
                   : `Из вашей базы исчезнут выбранные материалы (${toDelete.length}).`}{' '}
                 Сохранённые друзьями копии останутся.
               </p>
-              <Alert>{error}</Alert>
+              <Alert>{deletionChanged ? 'Список изменился. Закройте окно и выберите материалы заново.' : error}</Alert>
               <div className="actions">
                 <button disabled={busy} onClick={close}>
                   Отмена
                 </button>
                 <button
                   className="primary"
-                  disabled={busy}
+                  disabled={busy || deletionChanged}
                   onClick={() => void run(deleteSelected)}
                 >
                   Удалить
