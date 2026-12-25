@@ -25,4 +25,4 @@
 
 **Команда** &nbsp; [@alevkovskiy](https://github.com/alevkovskiy) · [@Derfan-n](https://github.com/Derfan-n) · [@Laskan0](https://github.com/Laskan0) · [@l1xiw](https://github.com/l1xiw)
 
-[Все возможности](MVP.md) · [Примеры материалов](examples) · [Документация](SETUP.md)
+[Все возможности](docs/FEATURES.md) · [Примеры материалов](examples) · [Документация](docs/SETUP.md)

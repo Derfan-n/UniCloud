@@ -1,58 +1,39 @@
-# Search для учебной базы знаний
+# UniCloud · Поиск и индексация
+
+[Запуск всех сервисов](../docs/SETUP.md) · [Сервер](../backend/README.md) · [Тесты](../docs/TESTING.md#сервер-и-поиск)
 
 Search индексирует PDF, JPEG, PNG, DOCX и заметки. Для PDF сохраняется номер страницы с 1. PyMuPDF читает текстовый слой, Tesseract распознаёт сканы и фото на русском и английском, python-docx обходит основной текст и таблицы, включая вложенные. При пустом результате или недоступности OCR материал получает статус `ready` и находится по названию, предмету, тегу или автору. Ошибка чтения оригинала выставляет `failed`.
 
 Тег и автор опциональны при индексации. Материал без тега доступен по тексту и заполненным метаданным. При редактировании карточки Search индексирует текущие значения, включая сброс автора или тега. Импортированная копия индексируется по своим метаданным в базе получателя.
 
-PostgreSQL выполняет полнотекстовый поиск с русской и английской морфологией. ONNX-модель [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) вычисляет эмбеддинги, а pgvector сравнивает их по косинусной близости. В MVP векторное сравнение точное в пределах запрошенной базы. Search объединяет два ранжированных списка и возвращает до 30 материалов. Для коротких цифровых страниц PDF модель учитывает и полный текст, и объясняющие абзацы, чтобы заголовки и подписи графиков меньше влияли на место страницы. Точный поиск по полному тексту не изменён. Миграция 002 фоново обновляет эмбеддинги ранее загруженных PDF, не скрывая текущую выдачу. Для PDF можно получить до трёх найденных страниц. Для совпадения только по метаданным `page` и `snippet` равны `null`.
+PostgreSQL выполняет полнотекстовый поиск с русской и английской морфологией. ONNX-модель [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) вычисляет эмбеддинги, а pgvector сравнивает их по косинусной близости. Поиск сравнивает векторы в пределах запрошенной базы. Search объединяет два ранжированных списка и возвращает до 30 материалов. Для коротких цифровых страниц PDF модель учитывает и полный текст, и объясняющие абзацы, чтобы заголовки и подписи графиков меньше влияли на место страницы. Миграция 002 фоново обновляет эмбеддинги ранее загруженных PDF, не скрывая текущую выдачу. Для PDF можно получить до трёх найденных страниц. Для совпадения только по метаданным `page` и `snippet` равны `null`.
 
 ## Запуск в Docker
 
-Распакуйте `search.zip` и `backend.zip` в один каталог. Выполняйте команды из этого каталога, где рядом лежат `search/` и `backend/`. Сначала соберите образы и заведите пустые базы для Backend и Search.
+Для разработки с Docker используйте [общую сборку](../docs/SETUP.md). В корне проекта после запуска можно проверить состояние сервиса и посмотреть последние записи журнала.
 
 ```sh
-docker build -t mvp-backend ./backend
-docker build -t mvp-search ./search
-docker network create mvp-study
-docker run --rm -d --name mvp-study-db --network mvp-study \
-  -e POSTGRES_USER=mvp -e POSTGRES_PASSWORD=mvp pgvector/pgvector:pg17
-
-# Дождитесь сообщения accepting connections.
-docker exec mvp-study-db pg_isready -U mvp
-docker exec mvp-study-db createdb -U mvp users
-docker exec mvp-study-db createdb -U mvp documents
-
-docker volume create mvp-study-originals
-docker run --rm --user 0:0 -v mvp-study-originals:/storage \
-  --entrypoint chown mvp-search 10001:10001 /storage
-
-docker run --rm -d --name mvp-study-backend --network mvp-study \
-  -p 127.0.0.1:8000:8000 -v mvp-study-originals:/storage \
-  -e USERS_DATABASE_URL=postgresql://mvp:mvp@mvp-study-db:5432/users \
-  -e DOCUMENTS_DATABASE_URL=postgresql://mvp:mvp@mvp-study-db:5432/documents \
-  -e SEARCH_URL=http://search:8001 mvp-backend
-
-# После ответа Backend с кодом 200 запустите Search.
-curl -fsS http://127.0.0.1:8000/health
-docker run --rm -d --name mvp-study-search --network mvp-study --network-alias search \
-  -v mvp-study-originals:/storage:ro \
-  -e DOCUMENTS_DATABASE_URL=postgresql://mvp:mvp@mvp-study-db:5432/documents mvp-search
-
-docker exec mvp-study-search python -c \
+docker compose ps search
+docker compose exec -T search python -c \
   'from urllib.request import urlopen; print(urlopen("http://127.0.0.1:8001/health").read().decode())'
+docker compose logs --tail 50 search
 ```
 
-Для Compose используйте `build: ./search`, внутренний порт `8001`, общий том с `:ro` и `SEARCH_URL=http://search:8001` у Backend. Откройте HTTP-порт Search только внутри сети сервисов. Миграция Search выполняется при запуске контейнера после таблиц `public.materials`, `public.subjects` и `public.tags`. Роли миграции нужна возможность создать расширение `vector` и поисковую схему в `documents`. Образ содержит модель с фиксированной ревизией и загружает её при сборке.
+В [compose.yaml](../compose.yaml) порт 8001 доступен только внутри сети сервисов. Backend обращается к `http://search:8001`. Поиск читает общий том оригиналов в режиме `:ro` и применяет миграции после создания таблиц материалов, предметов и тегов. Для миграций нужны права на создание расширения `vector` и поисковой схемы в `documents`. Образ загружает модель с фиксированной ревизией при сборке.
 
 ## Запуск вне Docker
 
-Понадобятся Python 3.13, PostgreSQL с pgvector, Tesseract с языками `rus` и `eng` и выполненные миграции Backend. Из `search/`:
+Понадобятся Python 3.13, PostgreSQL с pgvector, Tesseract с языками `rus` и `eng` и выполненные миграции Backend. Из каталога `search/` подготовьте окружение.
 
 ```sh
 python3.13 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env
+```
+
+Создайте локальный `.env` по [примеру](.env.example). Перенесите в него значения `DOCUMENTS_DATABASE_URL` и `STORAGE_ROOT` из [окружения сервера](../backend/README.md#локальный-запуск). Убедитесь, что оба процесса видят один и тот же каталог с файлами.
+
+```sh
 set -a
 . ./.env
 set +a
@@ -79,19 +60,4 @@ uvicorn app.main:app --host 127.0.0.1 --port 8001
 
 ## Проверки
 
-Из каталога, содержащего `search/` и `backend/`, после Docker-запуска выше создайте две отдельные БД для тестов. Тесты прогоняют миграции Backend и Search и добавляют тестовые аккаунты и материалы.
-
-```sh
-docker exec mvp-study-db createdb -U mvp users_test
-docker exec mvp-study-db createdb -U mvp documents_test
-
-docker run --rm --user 0:0 --network mvp-study -v "$PWD:/repo:ro" -w /repo \
-  -e TEST_USERS_DATABASE_URL=postgresql://mvp:mvp@mvp-study-db:5432/users_test \
-  -e TEST_DOCUMENTS_DATABASE_URL=postgresql://mvp:mvp@mvp-study-db:5432/documents_test \
-  --entrypoint sh mvp-search -c \
-  'pip install -r backend/requirements.txt -r search/requirements-dev.txt &&
-   python -m pytest -q -p no:cacheprovider search/tests &&
-   ruff check --no-cache search/app search/tests'
-```
-
-Перечень сценариев: [карта проверок MVP](../deploy/MVP-verification.md). Языки локального OCR: rus и eng. Синтетические снимки подтверждают поиск по читаемой рукописной подписи, но не точное распознавание формул. Реальные конспекты не использовались; Vision OCR не включали.
+[Серверные тесты](../docs/TESTING.md#сервер-и-поиск) используют отдельную базу PostgreSQL с pgvector. [Сквозная проверка](../docs/TESTING.md#поиск-и-обмен-материалами) проверяет выбор страницы PDF по смыслу и изоляцию библиотек. Для проверки ограничений распознавания см. [образцы OCR](../docs/TESTING.md#границы-проверки).

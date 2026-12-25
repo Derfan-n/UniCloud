@@ -1,47 +1,57 @@
-# Бэкенд учебной базы знаний
+# UniCloud · Сервер
 
-FastAPI обслуживает `/api` на порту 8000. Сессия аккаунта даёт доступ на запись в личную базу. Обмен ссылки выдаёт отдельную сессию чтения одной базы. Она сохраняется при входе в аккаунт, поэтому получатель может импортировать материалы из открытой базы в свою. Сессии живут семь дней. Отзыв ссылки прекращает чтение, поиск, открытие файлов и импорт по этой ссылке.
+[Запуск всех сервисов](../docs/SETUP.md) · [API папок](../docs/SMART-FOLDERS.md#api) · [Тесты](../docs/TESTING.md#сервер-и-поиск)
+
+FastAPI обслуживает `/api` на порту 8000. Сессия аккаунта даёт доступ на запись в личную базу. Обмен ссылки выдаёт отдельную сессию чтения библиотеки или одной папки. Она сохраняется при входе в аккаунт, поэтому получатель может импортировать материалы из открытой базы в свою. Сессии живут семь дней. Отзыв ссылки прекращает чтение, поиск, открытие файлов и импорт по этой ссылке.
 
 ## Локальный запуск
 
-Из каталога `backend/` запустите PostgreSQL 17 и создайте две БД. Если PostgreSQL уже доступен локально, используйте его адреса в `.env`.
+Из каталога `backend/` запустите PostgreSQL 17 с pgvector. Если у вас уже есть сервер PostgreSQL, пропустите создание контейнера и укажите адреса своих баз в окружении. Для новой локальной базы используйте отдельный терминал. Временный контейнер удалится вместе с данными при остановке.
 
 ```sh
-docker run --rm -d --name mvp-backend-postgres \
-  -e POSTGRES_USER=mvp -e POSTGRES_PASSWORD=mvp \
-  -p 127.0.0.1:5432:5432 postgres:17-alpine
+export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+docker run --rm -d --name unicloud-db \
+  -e POSTGRES_USER=unicloud -e POSTGRES_PASSWORD \
+  -p 127.0.0.1:5432:5432 pgvector/pgvector:pg17
+```
 
-# Дождитесь, пока команда pg_isready сообщит accepting connections.
-docker exec mvp-backend-postgres pg_isready -U mvp -d postgres
-docker exec mvp-backend-postgres createdb -U mvp users
-docker exec mvp-backend-postgres createdb -U mvp documents
+Дождитесь ответа `accepting connections` от `docker exec unicloud-db pg_isready -h 127.0.0.1 -U unicloud`. Создайте базы и настройте приложение в том же терминале.
 
+```sh
+docker exec unicloud-db createdb -U unicloud users
+docker exec unicloud-db createdb -U unicloud documents
+export USERS_DATABASE_URL="postgresql://unicloud:$POSTGRES_PASSWORD@127.0.0.1:5432/users"
+export DOCUMENTS_DATABASE_URL="postgresql://unicloud:$POSTGRES_PASSWORD@127.0.0.1:5432/documents"
+export STORAGE_ROOT="$(mktemp -d)"
+export PUBLIC_BASE_URL=http://127.0.0.1:5173
+export SEARCH_URL=http://127.0.0.1:8001
+```
+
+Для локального [сервиса поиска](../search/README.md#запуск-вне-docker) понадобятся те же значения `DOCUMENTS_DATABASE_URL` и `STORAGE_ROOT`. Остальные параметры перечислены в [примере окружения](.env.example). Для запуска сервера выполните
+
+```sh
 python3.13 -m venv .venv
 . .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-set -a
-. ./.env
-set +a
+python -m pip install -r requirements.txt
 python -m app.migrate
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
-Проверка запуска доступна на [GET /health](http://127.0.0.1:8000/health), схема API — в [OpenAPI UI](http://127.0.0.1:8000/docs). Для запросов из локального Swagger UI укажите `PUBLIC_BASE_URL=http://127.0.0.1:8000`. Для браузера через Vite укажите адрес Vite, например `http://localhost:5173`, и проксируйте `/api` в Backend.
+Проверка запуска доступна на [GET /health](http://127.0.0.1:8000/health), схема API — в [OpenAPI UI](http://127.0.0.1:8000/docs). Для запросов из локального Swagger UI укажите `PUBLIC_BASE_URL=http://127.0.0.1:8000`. Для браузера через Vite укажите адрес Vite, например `http://127.0.0.1:5173`, и проксируйте `/api` в Backend.
 
 Без запущенного Search можно проверить аккаунты, загрузку, выдачу, ссылки, импорт и редактирование. Поиск вернёт 503, а при отказе в постановке индексации статус материала станет `failed`. Повторная отправка полей через PATCH повторно ставит материал с этим статусом в очередь.
 
 ## Подключение к Compose
 
-Соберите образ из каталога `backend/` командой `docker build -t mvp-backend .`. Контейнер применяет миграции `users` и `documents` при старте и затем слушает порт 8000. PostgreSQL должен принимать соединения, а обе базы должны уже существовать.
+Соберите образ из каталога `backend/` командой `docker build -t unicloud-backend .`. Контейнер применяет миграции `users` и `documents` при старте и затем слушает порт 8000. PostgreSQL должен принимать соединения, а обе базы должны уже существовать.
 
 | Переменная | Значение |
 |---|---|
-| `USERS_DATABASE_URL` | DSN базы `users`, например `postgresql://mvp:password@postgres:5432/users` |
-| `DOCUMENTS_DATABASE_URL` | DSN базы `documents`, например `postgresql://mvp:password@postgres:5432/documents` |
+| `USERS_DATABASE_URL` | DSN базы `users`, например `postgresql://unicloud:password@postgres:5432/users` |
+| `DOCUMENTS_DATABASE_URL` | DSN базы `documents`, например `postgresql://unicloud:password@postgres:5432/documents` |
 | `STORAGE_ROOT` | Корень закрытого тома оригиналов. По умолчанию `/storage` |
 | `SEARCH_URL` | Внутренний адрес Search. По умолчанию `http://search:8001` |
-| `SEARCH_TIMEOUT_SECONDS` | Тайм-аут HTTP-запроса к Search. По умолчанию 5 секунд |
+| `SEARCH_TIMEOUT_SECONDS` | Тайм-аут HTTP-запроса к Search. По умолчанию 5 секунд, в Compose 15 секунд |
 | `PUBLIC_BASE_URL` | Публичный origin фронтенда для ссылок `/share/{token}` и проверки origin изменяющих запросов |
 | `COOKIE_SECURE` | `true` при HTTPS, `false` для локального HTTP |
 | `MAX_UPLOAD_BYTES` | Максимальный размер файла. По умолчанию 50 МиБ |
@@ -61,20 +71,18 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
 
 ## Тесты
 
-Используйте тестовые базы PostgreSQL. Отдельные тесты создают аккаунты и материалы, а один сценарий удаляет созданный тестом оригинал.
+Для общей проверки используйте [отдельный Compose с тестовой PostgreSQL](../docs/TESTING.md#сервер-и-поиск). Для прогона только серверных тестов в локальном окружении остановите Uvicorn и выполните команды ниже в том же терминале. Тестовые базы создаются один раз.
 
 ```sh
-docker exec mvp-backend-postgres createdb -U mvp users_test
-docker exec mvp-backend-postgres createdb -U mvp documents_test
-pip install -r requirements-dev.txt
-export TEST_USERS_DATABASE_URL=postgresql://mvp:mvp@127.0.0.1:5432/users_test
-export TEST_DOCUMENTS_DATABASE_URL=postgresql://mvp:mvp@127.0.0.1:5432/documents_test
+docker exec unicloud-db createdb -U unicloud users_test
+docker exec unicloud-db createdb -U unicloud documents_test
+python -m pip install -r requirements-dev.txt
+export TEST_USERS_DATABASE_URL="postgresql://unicloud:$POSTGRES_PASSWORD@127.0.0.1:5432/users_test"
+export TEST_DOCUMENTS_DATABASE_URL="postgresql://unicloud:$POSTGRES_PASSWORD@127.0.0.1:5432/documents_test"
 python -m pytest -q
 ruff check app tests
 ```
 
 Тесты дважды применяют миграции каждой БД и запускают Backend с PostgreSQL и временным каталогом оригиналов. Search подменяется на уровне HTTP. Проверяются обновление базы с общими тегами, права двух аккаунтов и гостя, загрузка без тега, частичное редактирование, HTTP Range, выдача поисковых совпадений, импорт с переносом метаданных, дедупликация, откат пакета и независимость копии.
 
-При общей сборке нужно проверить с реальным Search запись статусов и фрагментов, переход на найденную страницу PDF и поиск импортированного материала после переименования.
-
-[Контракт папок, рекомендаций и ссылок, порядок обновления PostgreSQL](../deploy/smart-folders.md).
+[Проверка с реальным API](../docs/TESTING.md#проверка-с-реальным-api) охватывает поиск по PDF, импорт и переименование. [Порядок обновления базы](../docs/SMART-FOLDERS.md#postgresql-и-безопасная-эксплуатация) описывает миграции для папок и ссылок.
