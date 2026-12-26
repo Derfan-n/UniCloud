@@ -1,4 +1,4 @@
-"""Generate the study pack inside the polka-check-tests image."""
+"""Write the UniCloud study pack as a ZIP from the test container."""
 
 import io
 import math
@@ -6,12 +6,16 @@ import sys
 import zipfile
 import pymupdf as fitz
 from docx import Document
+from docx.shared import Pt, RGBColor
 from PIL import Image, ImageDraw, ImageFont
 
 font = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-accent = (0.97, 0.29, 0.12)
-ink = (0.10, 0.12, 0.18)
+brand = "UniCloud"
+coral = "D9421D"
+accent = fitz.sRGB_to_pdf(int(coral, 16))
+ink = fitz.sRGB_to_pdf(0x252525)
 pdf = fitz.open()
+pdf.set_metadata({"author": brand, "title": "Сигналы и системы · Лекция 05"})
 for n, (heading, lines, detail) in enumerate(
     [
         (
@@ -34,20 +38,16 @@ for n, (heading, lines, detail) in enumerate(
     1,
 ):
     page = pdf.new_page(width=740, height=500)
-    page.draw_rect(page.rect, fill=(1, 0.99, 0.96), color=None)
+    page.draw_rect(page.rect, fill=fitz.sRGB_to_pdf(0xFAF9F6), color=None)
     page.insert_font(fontname="study", fontfile=font)
 
     def label(x, y, s, size=15, c=ink):
         page.insert_text((x, y), s, fontname="study", fontsize=size, color=c)
 
-    label(
-        44,
-        40,
-        "ПОЛКА   /   СИГНАЛЫ И СИСТЕМЫ                                     ЛЕКЦИЯ 05      •      0%d / 02"
-        % n,
-        13,
-        accent,
-    )
+    label(44, 40, brand, 17, accent)
+    label(138, 40, "СИГНАЛЫ И СИСТЕМЫ", 12)
+    label(534, 40, f"ЛЕКЦИЯ 05     /     {n:02d} из 02", 12)
+    page.draw_line((44, 54), (696, 54), color=(0.90, 0.89, 0.87))
     label(44, 99, heading, 36)
     label(44, 145, lines[0])
     label(44, 167, lines[1])
@@ -87,23 +87,33 @@ for n, (heading, lines, detail) in enumerate(
     )
 pdf.subset_fonts()
 doc = Document()
-doc.core_properties.author = "Полка"
+doc.core_properties.author = brand
+doc.core_properties.title = "Алгоритмы сортировки"
+doc.core_properties.comments = ""
+header = doc.sections[0].header.paragraphs[0]
+wordmark = header.add_run(brand)
+wordmark.bold = True
+wordmark.font.size = Pt(14)
+wordmark.font.color.rgb = RGBColor.from_string(coral)
+header.add_run("    /    АЛГОРИТМЫ")
+doc.styles["Title"].font.color.rgb = RGBColor.from_string("252525")
 doc.add_heading("Алгоритмы сортировки", 0)
 doc.add_paragraph(
-    "Сравните число сравнений и перестановок на массиве [4, 1, 3, 2]. Объясните, когда полезно раннее завершение."
+    "Посчитайте, сколько сравнений и перестановок потребуется для сортировки массива [4, 1, 3, 2]. Объясните, когда полезно раннее завершение."
 )
 table = doc.add_table(rows=3, cols=3)
 table.style = "Table Grid"
-for row, values in zip(
-    table.rows,
+for index, values in enumerate(
     [
         ["Алгоритм", "Лучший случай", "Худший случай"],
         ["Сортировка вставками", "O(n)", "O(n²)"],
         ["Сортировка слиянием", "O(n log n)", "O(n log n)"],
     ],
 ):
-    for cell, value in zip(row.cells, values):
+    for cell, value in zip(table.rows[index].cells, values):
         cell.text = value
+        if index == 0:
+            cell.paragraphs[0].runs[0].bold = True
 stream = io.BytesIO()
 doc.save(stream)
 with zipfile.ZipFile(sys.stdout.buffer, "w") as archive:
@@ -128,7 +138,7 @@ with zipfile.ZipFile(sys.stdout.buffer, "w") as archive:
         img = Image.new("RGB", (1220, 620), col)
         pen = ImageDraw.Draw(img)
         for y, s, size in [
-            (56, "ПОЛКА     /     КАРТОЧКА ДЛЯ ПОВТОРЕНИЯ", 28),
+            (56, f"{brand}     /     КАРТОЧКА ДЛЯ ПОВТОРЕНИЯ", 28),
             (158, title, 62),
             (310, formula, 82),
             (504, desc, 37),

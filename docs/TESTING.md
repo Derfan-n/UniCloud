@@ -32,7 +32,7 @@ unset TEST_URL
 npm test
 ```
 
-Для Chromium можно выполнить `npx playwright install chromium` и задать `CHROME_CHANNEL=chromium`. Режим `SHOTS=1 npm test` обновляет снимки в `frontend/screenshots/`.
+Для Chromium можно выполнить `npx playwright install chromium` и задать `CHROME_CHANNEL=chromium`. Команда `SHOTS=1 npm test` обновляет снимки библиотеки, гостевого доступа и подсказок в `frontend/screenshots/`.
 
 ## Поиск и обмен материалами
 
@@ -65,6 +65,8 @@ docker compose --env-file /dev/null -p "$project" up -d --build --wait --wait-ti
 TEST_URL="$PUBLIC_BASE_URL" .venv-rehearsal/bin/python -B deploy/smart_folders_acceptance.py
 (cd frontend && TEST_URL="$PUBLIC_BASE_URL" npm run test:api)
 ```
+
+Чтобы переснять вход, загрузку, импорт, папки, поиск и просмотр PDF, добавьте `SHOTS=1` перед `npm run test:api` в команде выше. Для поиска и просмотра тест использует [лекцию UniCloud](../examples/signals.pdf).
 
 Завершите тестовый проект в том же терминале. Команда удаляет его данные. Сохраняйте параметр `-p` и сгенерированное имя проекта.
 

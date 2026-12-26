@@ -132,7 +132,6 @@ test('Две базы, загрузка, поиск, импорт, дублик�
   await page.getByLabel('Поиск по базе').fill('Fourier transform')
   await button(page, /Открыть Лекция 5, стр. 2/).click()
   await expect(page.locator('canvas')).toBeVisible()
-  await shot(page, 'pdf')
   await page.keyboard.press('Escape')
   await expect(page.locator('header').getByRole('button', { name: 'Поделиться', exact: true })).toHaveCount(0)
   const searchWidth = await page.locator('header').evaluate((header) =>
@@ -321,8 +320,12 @@ test('Смысловой поиск открывает разные страни
     ['Как микрофон записывает звуки?', 1],
   ] as const) {
     await input.fill(q)
-    await button(page, new RegExp('Открыть Гармонический разбор, стр\\. ' + pageNum)).click()
+    const result = button(page, new RegExp('Открыть Гармонический разбор, стр\\. ' + pageNum))
+    await expect(result).toBeVisible()
+    if (pageNum === 2) await shot(page, 'search-page')
+    await result.click()
     await expect(page.locator('canvas')).toBeVisible()
+    if (pageNum === 2) await shot(page, 'pdf')
     await page.keyboard.press('Escape')
   }
 })
